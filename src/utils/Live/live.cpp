@@ -4,11 +4,10 @@
 #include "main.hpp"
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "hollywood/shared/CustomTypes/CameraCapture.hpp"
-#include "GlobalNamespace/AudioTimeSyncController.hpp"
-#include "GlobalNamespace/Saber.hpp"
-#include "GlobalNamespace/SaberManager.hpp"
+#include "GlobalNamespace/VRController.hpp"
 #include "UnityEngine/Application.hpp"
 #include "UnityEngine/Camera.hpp"
+#include "UnityEngine/CameraClearFlags.hpp"
 #include "UnityEngine/Collider.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Material.hpp"
@@ -19,7 +18,10 @@
 #include "UnityEngine/Shader.hpp"
 #include "UnityEngine/StereoTargetEyeMask.hpp"
 #include "UnityEngine/SystemInfo.hpp"
+#include "UnityEngine/Time.hpp"
 #include "UnityEngine/Transform.hpp"
+#include "UnityEngine/XR/XRNode.hpp"
+#include "utils/quest_discord.hpp"
 
 #include <algorithm>
 #include <array>
@@ -36,13 +38,11 @@
 
 namespace {
     using namespace UnityEngine;
-    using GlobalNamespace::AudioTimeSyncController;
-    using GlobalNamespace::SaberManager;
+    using GlobalNamespace::VRController;
     using Clock = std::chrono::steady_clock;
     using Bytes = std::vector<uint8_t>;
 
     constexpr auto settingsPath = "/sdcard/ModData/com.beatgames.beatsaber/Mods/DiscordRichPresence/live.json";
-    constexpr auto viewPaths = std::array{"/api/ingest/pov", "/api/ingest/avatar"};
     constexpr size_t maxSegmentSize = 1'500'000;
     constexpr int frameRate = 24;
 
@@ -71,10 +71,10 @@ namespace {
     struct Session {
         const Settings settings;
         const std::string id;
-        std::array<std::atomic<Clock::rep>, 2> acknowledged{};
+        std::atomic<Clock::rep> povLastSeen{};
         std::mutex mutex;
         std::condition_variable changed;
-        std::array<Bytes, 2> pending;
+        Bytes pending;
         bool stopped = false;
 
         explicit Session(Settings config)
@@ -82,10 +82,15 @@ namespace {
               id(fmt::format("{:016x}{:08x}", Clock::now().time_since_epoch().count(),
                              static_cast<unsigned>(getpid()))) {}
 
-        void Queue(size_t view, Bytes bytes) {
+        bool PovActive() const {
+            const auto value = povLastSeen.load();
+            return value != 0 && Clock::now() - Clock::time_point(Clock::duration(value)) < std::chrono::seconds(10);
+        }
+
+        void Queue(Bytes bytes) {
             std::lock_guard lock(mutex);
             if (stopped) return;
-            pending[view] = std::move(bytes);
+            pending = std::move(bytes);
             changed.notify_one();
         }
 
@@ -95,29 +100,28 @@ namespace {
             changed.notify_one();
         }
 
-        void Publish() {
-            std::array<int, 2> previousStatus{};
+        void Run() {
+            int previousStatus = 0;
+            auto nextCheck = Clock::now();
             while (true) {
-                std::array<Bytes, 2> work;
+                Bytes work;
                 {
                     std::unique_lock lock(mutex);
-                    changed.wait(lock, [this] { return stopped || !pending[0].empty() || !pending[1].empty(); });
+                    changed.wait_until(lock, nextCheck, [this] { return stopped || !pending.empty(); });
                     if (stopped) return;
                     work.swap(pending);
                 }
-                for (size_t view = 0; view < work.size(); ++view) {
-                    if (work[view].empty()) continue;
-                    {
-                        std::lock_guard lock(mutex);
-                        if (stopped) return;
+                if (Clock::now() >= nextCheck) {
+                    const auto status = QuestLive::PovStatus(settings.url);
+                    if (status >= 0) povLastSeen = status > 0 ? Clock::now().time_since_epoch().count() : 0;
+                    nextCheck = Clock::now() + std::chrono::seconds(3);
+                }
+                if (!work.empty() && PovActive()) {
+                    const auto status = QuestLive::Upload(settings.url + "/api/ingest/avatar", settings.key, id, work);
+                    if (status != previousStatus) {
+                        logger.info("Live spectator upload HTTP {}", status);
+                        previousStatus = status;
                     }
-                    const auto status = QuestLive::Upload(settings.url + viewPaths[view], settings.key, id, work[view]);
-                    if (status != previousStatus[view]) {
-                        logger.info("Live camera {} upload status {}", view + 1, status);
-                        previousStatus[view] = status;
-                    }
-                    if (status == 204) acknowledged[view] = Clock::now().time_since_epoch().count();
-                    else acknowledged[view] = 0;
                 }
             }
         }
@@ -127,7 +131,7 @@ namespace {
     // includes the current parameter sets so playback can begin mid-session.
     class Gop {
     public:
-        void Push(const std::shared_ptr<Session>& session, size_t view, const uint8_t* data, size_t size) {
+        void Push(const std::shared_ptr<Session>& session, const uint8_t* data, size_t size) {
             if (!data || size < 5 || size > maxSegmentSize) return;
             bool keyframe = false;
             bool hasSlice = false;
@@ -144,7 +148,7 @@ namespace {
             }
             if (!hasSlice) return;
             if (keyframe) {
-                if (!segment.empty()) session->Queue(view, std::move(segment));
+                if (!segment.empty()) session->Queue(std::move(segment));
                 segment.clear();
                 started = !sps.empty() && !pps.empty();
                 frames = 0;
@@ -182,11 +186,9 @@ namespace {
     };
 
     std::shared_ptr<Session> broadcast;
-    AudioTimeSyncController* owner = nullptr;
     UnityW<Camera> headCamera;
-    UnityW<Camera> povCamera;
     UnityW<Camera> spectatorCamera;
-    UnityW<SaberManager> sabers;
+    std::array<UnityW<VRController>, 2> controllers;
     UnityW<GameObject> body;
     UnityW<GameObject> head;
     std::array<UnityW<GameObject>, 2> hands;
@@ -194,7 +196,10 @@ namespace {
     std::vector<UnityW<Material>> materials;
     constexpr int avatarLayer = 30;
     bool restoreHeadMask = false;
-    bool attempted = false;
+    int lastFrame = -1;
+    Clock::time_point nextStartAttempt;
+    Clock::time_point nextCameraAttempt;
+    bool presenceLive = false;
 
     Vector3 Add(Vector3 a, Vector3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
     Vector3 Subtract(Vector3 a, Vector3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -219,13 +224,13 @@ namespace {
         const auto shoulders = Add(position, {0, -0.24f, 0.04f});
         body->get_transform()->set_position(Add(shoulders, {0, -0.24f, 0}));
 
-        const auto left = sabers->get_leftSaber();
-        const auto right = sabers->get_rightSaber();
-        std::array positions{left, right};
         for (size_t i = 0; i < hands.size(); ++i) {
             const auto shoulder = Add(shoulders, {i == 0 ? -0.18f : 0.18f, 0, 0});
-            if (!positions[i]) continue;
-            const auto grip = positions[i]->get_saberBladeBottomPos();
+            auto controller = controllers[i];
+            hands[i]->SetActive(static_cast<bool>(controller));
+            arms[i]->SetActive(static_cast<bool>(controller));
+            if (!controller) continue;
+            const auto grip = controller->get_transform()->get_position();
             hands[i]->get_transform()->set_position(grip);
             auto arm = arms[i]->get_transform();
             auto direction = Subtract(grip, shoulder);
@@ -238,15 +243,13 @@ namespace {
     }
 
     void StopCapture() {
-        if (auto session = std::atomic_exchange(&broadcast, std::shared_ptr<Session>{})) session->Stop();
         if (restoreHeadMask && headCamera) {
             headCamera->set_cullingMask(headCamera->get_cullingMask() | (1 << avatarLayer));
         }
         restoreHeadMask = false;
-        for (auto camera : {povCamera, spectatorCamera}) {
-            if (!camera) continue;
-            if (auto capture = camera->GetComponent<Hollywood::CameraCapture*>()) capture->Stop();
-            Object::Destroy(camera->get_gameObject().ptr());
+        if (spectatorCamera) {
+            if (auto capture = spectatorCamera->GetComponent<Hollywood::CameraCapture*>()) capture->Stop();
+            Object::Destroy(spectatorCamera->get_gameObject().ptr());
         }
         for (auto part : {body, head, hands[0], hands[1], arms[0], arms[1]}) {
             if (part) Object::Destroy(part.ptr());
@@ -255,47 +258,46 @@ namespace {
             if (material) Object::Destroy(material.ptr());
         }
         materials.clear();
-        povCamera = spectatorCamera = headCamera = nullptr;
+        spectatorCamera = headCamera = nullptr;
         body = head = nullptr;
         hands = arms = {};
-        sabers = nullptr;
     }
 
-    void CreateCamera(UnityW<Camera>& destination, const std::shared_ptr<Session>& session, size_t view,
-                      Vector3 position, Quaternion rotation, float fov, int mask) {
-        auto object = GameObject::New_ctor(view == 0 ? "Quest Live POV" : "Quest Live Spectator");
-        destination = object->AddComponent<Camera*>();
-        auto* camera = destination.ptr();
+    void CreateCamera(const std::shared_ptr<Session>& session, Vector3 position, Quaternion rotation, int mask) {
+        auto object = GameObject::New_ctor("Quest Live Spectator");
+        spectatorCamera = object->AddComponent<Camera*>();
+        auto* camera = spectatorCamera.ptr();
         camera->set_enabled(false);
-        camera->set_clearFlags(headCamera->get_clearFlags());
-        camera->set_backgroundColor(headCamera->get_backgroundColor());
-        camera->set_nearClipPlane(headCamera->get_nearClipPlane());
+        // Unlike the VR camera, this camera renders into its own color buffer.
+        camera->set_clearFlags(CameraClearFlags::SolidColor);
+        camera->set_backgroundColor({0.027f, 0.018f, 0.049f, 1.0f});
+        camera->set_nearClipPlane(0.13f);
         camera->set_farClipPlane(headCamera->get_farClipPlane());
         camera->set_stereoTargetEye(StereoTargetEyeMask::None);
         camera->set_cullingMask(mask);
         camera->get_transform()->SetPositionAndRotation(position, rotation);
 
         auto capture = object->AddComponent<Hollywood::CameraCapture*>();
-        capture->onOutputUnit = [session, view, gop = Gop{}](uint8_t* data, size_t size) mutable {
+        capture->onOutputUnit = [session, gop = Gop{}](uint8_t* data, size_t size) mutable {
             try {
-                gop.Push(session, view, data, size);
+                gop.Push(session, data, size);
             } catch (const std::exception&) {
                 logger.warn("Live encoder output was dropped");
             }
         };
-        capture->Init(640, 360, frameRate, 900'000, fov, false);
+        capture->Init(640, 360, frameRate, 1'100'000, 66.0f, false);
     }
 
     bool Enabled() {
         return getConfig().BroadcastLive.GetValue() && getConfig().UseQuestDiscord.GetValue();
     }
 
-    void StartCapture(Settings settings) {
-        const auto session = std::make_shared<Session>(std::move(settings));
+    void StartCapture(const std::shared_ptr<Session>& session, UnityW<Camera> camera) {
+        headCamera = camera;
         auto headPose = headCamera->get_transform();
         const auto position = headPose->get_position();
-        const auto spectatorPosition = Add(position, {2.1f, 0.75f, -3.3f});
-        const auto focus = Add(position, {0, -0.35f, 1.2f});
+        const auto spectatorPosition = Add(position, {1.65f, 0.48f, -2.45f});
+        const auto focus = Add(position, {0, -0.38f, 1.05f});
         const auto mask = headCamera->get_cullingMask();
         const int avatarBit = 1 << avatarLayer;
         restoreHeadMask = (mask & avatarBit) != 0;
@@ -306,88 +308,80 @@ namespace {
         hands[1] = MakePart(PrimitiveType::Sphere, {0.18f, 0.6f, 1, 1}, {0.15f, 0.15f, 0.15f});
         for (auto& arm : arms) arm = MakePart(PrimitiveType::Capsule, {0.4f, 0.43f, 0.64f, 1}, {0.1f, 0.1f, 0.1f});
         MoveAvatar(headPose.ptr());
-        CreateCamera(povCamera, session, 0, position, headPose->get_rotation(),
-                     headCamera->get_fieldOfView(), mask & ~avatarBit);
-        CreateCamera(spectatorCamera, session, 1, spectatorPosition,
-                     Quaternion::LookRotation(Subtract(focus, spectatorPosition)), 68, mask | avatarBit);
-        std::atomic_store(&broadcast, session);
+        CreateCamera(session, spectatorPosition, Quaternion::LookRotation(Subtract(focus, spectatorPosition)), mask | avatarBit);
+        logger.info("Quest Live spectator capture started");
+    }
+
+    std::shared_ptr<Session> CurrentSession() {
+        auto session = std::atomic_load(&broadcast);
+        if (!Enabled()) {
+            if (session) {
+                session->Stop();
+                std::atomic_store(&broadcast, std::shared_ptr<Session>{});
+            }
+            return {};
+        }
+        if (session || Clock::now() < nextStartAttempt) return session;
+        nextStartAttempt = Clock::now() + std::chrono::seconds(5);
+        auto settings = ReadSettings();
+        if (settings.url.empty()) return {};
+        session = std::make_shared<Session>(std::move(settings));
         std::thread([session] {
             try {
-                session->Publish();
+                session->Run();
             } catch (const std::exception&) {
                 logger.warn("Quest Live upload worker ended unexpectedly");
             }
         }).detach();
-        logger.info("Quest Live capture started");
+        std::atomic_store(&broadcast, session);
+        return session;
     }
 
-    MAKE_HOOK_MATCH(LiveSongUpdate, &AudioTimeSyncController::Update, void, AudioTimeSyncController* self) {
-        LiveSongUpdate(self);
-        if (owner != self) return;
-        if (!Enabled() || !Application::get_isFocused()) {
-            if (povCamera) {
-                StopCapture();
-                attempted = false;
-            }
+    void Tick() {
+        const auto session = CurrentSession();
+        const bool live = session && session->PovActive();
+        if (live != presenceLive) {
+            presenceLive = live;
+            QuestDiscord::Refresh();
+        }
+        if (!live || !Application::get_isFocused()) {
+            if (spectatorCamera || headCamera) StopCapture();
             return;
         }
-        try {
-            if (!attempted) {
-                headCamera = Camera::get_main();
-                sabers = Object::FindObjectOfType<SaberManager*>();
-                if (!headCamera || !sabers || !sabers->get_leftSaber() || !sabers->get_rightSaber()) return;
-                attempted = true;
-                auto settings = ReadSettings();
-                if (settings.url.empty()) {
-                    logger.warn("Quest Live needs a valid HTTPS origin and publish key in live.json");
-                    return;
-                }
-                if (SystemInfo::get_graphicsDeviceType() != Rendering::GraphicsDeviceType::OpenGLES3) {
-                    logger.warn("Quest Live requires OpenGL ES 3 for the Hollywood encoder");
-                    return;
-                }
-                StartCapture(std::move(settings));
-            }
-            if (povCamera && headCamera && sabers) {
-                auto headPose = headCamera->get_transform();
-                povCamera->get_transform()->SetPositionAndRotation(headPose->get_position(), headPose->get_rotation());
-                MoveAvatar(headPose.ptr());
-            }
-        } catch (const std::exception&) {
-            logger.warn("Quest Live stopped after a capture error");
-            attempted = true;
+        auto current = Camera::get_main();
+        if (!current || current.ptr() != headCamera.ptr() || !spectatorCamera) {
             StopCapture();
+            if (!current || Clock::now() < nextCameraAttempt) return;
+            if (SystemInfo::get_graphicsDeviceType() != Rendering::GraphicsDeviceType::OpenGLES3) return;
+            StartCapture(session, current);
         }
+        auto pose = headCamera->get_transform();
+        MoveAvatar(pose.ptr());
     }
 
-    MAKE_HOOK_MATCH(LiveSongDestroy, &AudioTimeSyncController::OnDestroy, void, AudioTimeSyncController* self) {
-        if (owner == self) {
-            owner = nullptr;
+    MAKE_HOOK_MATCH(LiveControllerUpdate, &VRController::Update, void, VRController* self) {
+        LiveControllerUpdate(self);
+        const auto node = self->get_node();
+        if (node == XR::XRNode::LeftHand) controllers[0] = self;
+        if (node == XR::XRNode::RightHand) controllers[1] = self;
+        const auto frame = Time::get_frameCount();
+        if (frame == lastFrame) return;
+        lastFrame = frame;
+        try {
+            Tick();
+        } catch (const std::exception&) {
+            logger.warn("Quest Live spectator stopped after a camera error");
+            nextCameraAttempt = Clock::now() + std::chrono::seconds(3);
             StopCapture();
         }
-        LiveSongDestroy(self);
     }
 }
 
 void QuestLive::InstallHooks() {
-    INSTALL_HOOK(logger, LiveSongUpdate);
-    INSTALL_HOOK(logger, LiveSongDestroy);
-}
-
-void QuestLive::Start(AudioTimeSyncController* song) {
-    if (!Enabled() || owner == song) return;
-    StopCapture();
-    owner = song;
-    attempted = false;
+    INSTALL_HOOK(logger, LiveControllerUpdate);
 }
 
 std::string QuestLive::WatchUrl() {
     auto session = std::atomic_load(&broadcast);
-    if (!session) return {};
-    const auto now = Clock::now();
-    for (const auto& time : session->acknowledged) {
-        const auto count = time.load();
-        if (!count || now - Clock::time_point(Clock::duration(count)) > std::chrono::seconds(12)) return {};
-    }
-    return session->settings.url;
+    return session && session->PovActive() ? session->settings.url : std::string{};
 }

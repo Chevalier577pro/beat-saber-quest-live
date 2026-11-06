@@ -57,14 +57,19 @@ export async function liveServer(key) {
     }
 
     const ingest = /^\/api\/ingest\/(pov|avatar)$/.exec(path);
-    if (req.method === 'POST' && ingest) {
+    if (ingest && (req.method === 'POST' || req.method === 'DELETE')) {
       const view = ingest[1];
       if (!keyHash || !timingSafeEqual(keyHash, digest(req.headers.authorization ?? ''))) {
         return json(res, 401, {error: 'Clé de diffusion requise'});
       }
       const session = req.headers['x-live-session'] ?? '';
+      if (!/^[a-f0-9]{16,32}$/.test(session)) return json(res, 400, {error: 'Session invalide'});
+      if (req.method === 'DELETE') {
+        if (cameras.get(view)?.session === session) cameras.delete(view);
+        return send(res, 204, 'text/plain');
+      }
       const length = Number(req.headers['content-length']);
-      if (!/^[a-f0-9]{16,32}$/.test(session) || !Number.isSafeInteger(length) || length < 5) {
+      if (!Number.isSafeInteger(length) || length < 5) {
         return json(res, 400, {error: 'Segment invalide'});
       }
       if (length > maxBytes) return json(res, 413, {error: 'Segment trop volumineux'});
@@ -75,18 +80,23 @@ export async function liveServer(key) {
         for await (const chunk of req) chunks.push(chunk);
         const units = readGop(Buffer.concat(chunks), fps);
         if (!units) return json(res, 422, {error: 'Vidéo H.264 invalide'});
+        const durationUs = Number(req.headers['x-live-duration-us'] ?? Math.round(units.length * 1e6 / fps));
+        if (!Number.isSafeInteger(durationUs) || durationUs < 10_000 || durationUs > 5_000_000) {
+          return json(res, 422, {error: 'Durée vidéo invalide'});
+        }
+        const ticks = Math.round(durationUs * 0.09);
         let feed = cameras.get(view);
         if (feed?.session !== session) {
           feed = {
-            session, id: session + '-' + nextStream++, firstFrame: 0,
+            session, id: session + '-' + nextStream++, firstTick: 0,
             continuity: new Map(), segments: [], sequence: 0,
           };
           cameras.set(view, feed);
         }
-        const data = makeSegment(units, fps, feed.firstFrame, feed.continuity);
-        feed.segments.push({id: feed.sequence++, duration: units.length / fps, data});
+        const data = makeSegment(units, ticks, feed.firstTick, feed.continuity);
+        feed.segments.push({id: feed.sequence++, duration: ticks / 90_000, data});
         if (feed.segments.length > windowSize + 2) feed.segments.shift();
-        feed.firstFrame += units.length;
+        feed.firstTick += ticks;
         feed.last = Date.now();
         return send(res, feed.segments.length >= 2 ? 204 : 202, 'text/plain');
       } catch {

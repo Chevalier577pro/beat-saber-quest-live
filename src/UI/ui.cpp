@@ -195,10 +195,10 @@ void DidActivate(HMUI::ViewController* self, bool firstActivation, bool addedToH
     }
 
     auto* liveToggle = FitToggleToSettingsPanel(BSML::Lite::CreateToggle(
-        container->get_transform(), "Broadcast solo games live", getConfig().BroadcastLive.GetValue(),
+        container->get_transform(), "Stream spectator camera", getConfig().BroadcastLive.GetValue(),
         [](bool enabled) { getConfig().BroadcastLive.SetValue(enabled); }));
     if (liveToggle) {
-        BSML::Lite::AddHoverHint(liveToggle, "Publish both views to the public site configured in live.json.");
+        BSML::Lite::AddHoverHint(liveToggle, "Add the spectator camera when the Quest screen-sharing app is live.");
         questControls->push_back(liveToggle->get_gameObject());
     }
 

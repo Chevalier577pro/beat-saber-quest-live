@@ -1,0 +1,264 @@
+package fr.beatsaber.questlive.capture;
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.Log;
+import android.view.Surface;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import javax.net.ssl.HttpsURLConnection;
+
+public final class CaptureService extends Service {
+    private static final String CHANNEL = "quest-live";
+    private static final String STOP = "fr.beatsaber.questlive.capture.STOP";
+    private static final int SIZE = 720;
+    private static final int FPS = 24;
+    static volatile boolean running;
+    static volatile String status = "Partage arrêté";
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ThreadPoolExecutor uploads = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardOldestPolicy());
+    private volatile boolean stopping;
+    private volatile boolean attemptedUpload;
+    private MediaProjection projection;
+    private String origin;
+    private String key;
+    private String session;
+
+    private final MediaProjection.Callback callback = new MediaProjection.Callback() {
+        @Override public void onStop() {
+            status = "Partage terminé par le casque";
+            stopSelf();
+        }
+    };
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null || STOP.equals(intent.getAction())) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (running) return START_NOT_STICKY;
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Partage Quest", NotificationManager.IMPORTANCE_LOW));
+        status = "Démarrage du partage d’écran";
+        startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        SharedPreferences settings = CaptureActivity.settings(this);
+        origin = settings.getString("url", "");
+        key = settings.getString("key", "");
+        session = UUID.randomUUID().toString().replace("-", "");
+        Intent data = Build.VERSION.SDK_INT >= 33
+                ? intent.getParcelableExtra("projection", Intent.class)
+                : intent.getParcelableExtra("projection");
+        if (data == null || !CaptureActivity.isValid(origin, key)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        try {
+            MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
+            projection = manager.getMediaProjection(intent.getIntExtra("result", Activity.RESULT_CANCELED), data);
+            if (projection == null) throw new IllegalStateException("Token de projection absent");
+            projection.registerCallback(callback, main);
+            running = true;
+            new Thread(this::encode, "Quest screen encoder").start();
+        } catch (RuntimeException failure) {
+            Log.w("QuestLiveCapture", "Projection refused", failure);
+            status = "Le casque a refusé le partage d’écran";
+            stopSelf();
+        }
+        return START_NOT_STICKY;
+    }
+
+    private Notification notification() {
+        PendingIntent app = PendingIntent.getActivity(this, 0, new Intent(this, CaptureActivity.class),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, CaptureService.class).setAction(STOP),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this, CHANNEL)
+                .setContentTitle("Beat Saber Live")
+                .setContentText(status)
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setContentIntent(app).setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "Arrêter", stop).build())
+                .build();
+    }
+
+    private void encode() {
+        MediaCodec encoder = null;
+        Surface surface = null;
+        VirtualDisplay display = null;
+        boolean started = false;
+        try {
+            MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, SIZE, SIZE);
+            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+            format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+            format.setInteger(MediaFormat.KEY_BIT_RATE, 1_650_000);
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
+            format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, FPS);
+            format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            surface = encoder.createInputSurface();
+            encoder.start();
+            started = true;
+            display = projection.createVirtualDisplay("Quest screen share", SIZE, SIZE,
+                    getResources().getDisplayMetrics().densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    surface, null, null);
+            if (display == null) throw new IllegalStateException("Surface de partage indisponible");
+            Log.i("QuestLiveCapture", "MediaProjection surface active");
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            AvcSegments segments = new AvcSegments();
+            while (!stopping) {
+                int index = encoder.dequeueOutputBuffer(info, 100_000);
+                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    MediaFormat output = encoder.getOutputFormat();
+                    for (String field : new String[]{"csd-0", "csd-1"}) {
+                        ByteBuffer parameter = output.getByteBuffer(field);
+                        if (parameter != null) segments.add(annexB(parameter.duplicate()), 0);
+                    }
+                }
+                if (index < 0) continue;
+                try {
+                    ByteBuffer encoded = encoder.getOutputBuffer(index);
+                    if (encoded == null || info.size == 0 || info.size > AvcSegments.MAX_BYTES) continue;
+                    encoded.position(info.offset);
+                    encoded.limit(info.offset + info.size);
+                    AvcSegments.Segment segment = segments.add(annexB(encoded), info.presentationTimeUs);
+                    if (segment != null && !stopping) uploads.execute(() -> publish(segment));
+                } finally {
+                    encoder.releaseOutputBuffer(index, false);
+                }
+            }
+        } catch (IOException | RuntimeException failure) {
+            if (!stopping) {
+                Log.w("QuestLiveCapture", "Screen encoder failed", failure);
+                status = "Impossible de capturer l’écran";
+                main.post(this::stopSelf);
+            }
+        } finally {
+            if (display != null) display.release();
+            if (surface != null) surface.release();
+            if (encoder != null) {
+                try {
+                    if (started) encoder.stop();
+                } finally {
+                    encoder.release();
+                }
+            }
+        }
+    }
+
+    private static byte[] annexB(ByteBuffer input) {
+        if (input.remaining() < 4) return new byte[0];
+        int start = input.position();
+        if (input.get(start) == 0 && input.get(start + 1) == 0
+                && (input.get(start + 2) == 1 || (input.get(start + 2) == 0 && input.get(start + 3) == 1))) {
+            byte[] bytes = new byte[input.remaining()];
+            input.get(bytes);
+            return bytes;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(input.remaining());
+        while (input.remaining() >= 4) {
+            int length = input.getInt();
+            if (length < 1 || length > input.remaining()) return new byte[0];
+            out.write(0);
+            out.write(0);
+            out.write(0);
+            out.write(1);
+            byte[] nal = new byte[length];
+            input.get(nal);
+            out.write(nal, 0, length);
+        }
+        return input.hasRemaining() ? new byte[0] : out.toByteArray();
+    }
+
+    private void publish(AvcSegments.Segment segment) {
+        if (stopping) return;
+        attemptedUpload = true;
+        int code = request("POST", segment);
+        if (stopping) return;
+        String next = code == 204 ? "Vue casque en direct"
+                : code == 202 ? "Préparation du direct"
+                : code == 401 ? "Clé de diffusion refusée"
+                : "Connexion à Render en cours";
+        if (!next.equals(status)) {
+            status = next;
+            Log.i("QuestLiveCapture", "POV upload HTTP " + code);
+            main.post(() -> {
+                if (!stopping) getSystemService(NotificationManager.class).notify(1, notification());
+            });
+        }
+    }
+
+    private int request(String method, AvcSegments.Segment segment) {
+        HttpsURLConnection connection = null;
+        try {
+            connection = (HttpsURLConnection) new URL(origin + "/api/ingest/pov").openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(4_000);
+            connection.setReadTimeout(5_000);
+            connection.setRequestMethod(method);
+            connection.setRequestProperty("Authorization", "Bearer " + key);
+            connection.setRequestProperty("X-Live-Session", session);
+            if (segment != null) {
+                connection.setRequestProperty("Content-Type", "application/octet-stream");
+                connection.setRequestProperty("X-Live-Duration-Us", Long.toString(segment.durationUs));
+                connection.setFixedLengthStreamingMode(segment.bytes.length);
+                connection.setDoOutput(true);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(segment.bytes);
+                }
+            }
+            return connection.getResponseCode();
+        } catch (IOException ignored) {
+            return -1;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    @Override public void onDestroy() {
+        stopping = true;
+        running = false;
+        uploads.getQueue().clear();
+        if (attemptedUpload) uploads.execute(() -> request("DELETE", null));
+        uploads.shutdown();
+        if (projection != null) {
+            projection.unregisterCallback(callback);
+            projection.stop();
+        }
+        if (status.startsWith("Vue") || status.startsWith("Préparation") || status.startsWith("Connexion")) {
+            status = "Partage arrêté";
+        }
+        super.onDestroy();
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+}

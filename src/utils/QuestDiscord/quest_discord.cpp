@@ -823,10 +823,8 @@ namespace {
 
         if (!stateText.empty()) activity["state"] = stateText;
         if (!details.empty()) activity["details"] = details;
-        if (state.phase == "Playing" || state.phase == "Paused") {
-            const auto url = QuestLive::WatchUrl();
-            if (!url.empty()) activity["buttons"] = {{{"label", "Voir le live"}, {"url", url}}};
-        }
+        const auto watchUrl = QuestLive::WatchUrl();
+        if (!watchUrl.empty()) activity["buttons"] = {{{"label", "Voir le live"}, {"url", watchUrl}}};
 
         const bool timedPhase = state.phase == "Playing" || state.phase == "MultiplayerPlaying" || state.phase == "Spectating";
         if (timedPhase && getConfig().QuestShowTimer.GetValue() && state.songStart > 0 && state.songEnd > state.songStart) {
@@ -956,6 +954,27 @@ namespace {
         state.songEnd = state.songStart + state.songLength;
         state.pauseStart = 0;
     }
+}
+
+int QuestLive::PovStatus(const std::string& url) {
+    std::unique_lock lock(g_jniMutex);
+    ScopedJniEnv jni;
+    auto* env = jni.get();
+    if (!env || !LoadBridgeLocked(env)) return -1;
+    LocalRef<jclass> bridgeClass(env, env->GetObjectClass(g_bridge));
+    if (!RequireJniValue(env, bridgeClass.get(), "Resolve live status class")) return -1;
+    const auto method = env->GetStaticMethodID(bridgeClass.get(), "livePovStatus", "(Ljava/lang/String;)I");
+    if (!RequireJniValue(env, method, "Resolve live status method")) return -1;
+    lock.unlock();
+    LocalRef<jstring> origin(env, env->NewStringUTF(url.c_str()));
+    if (!origin || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return -1;
+    }
+    const auto status = env->CallStaticIntMethod(bridgeClass.get(), method, origin.get());
+    if (!env->ExceptionCheck()) return status;
+    env->ExceptionClear();
+    return -1;
 }
 
 int QuestLive::Upload(const std::string& url, const std::string& key, const std::string& session,

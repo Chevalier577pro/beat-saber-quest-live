@@ -79,12 +79,12 @@ export function readGop(body, fps) {
   return units.length ? units : null;
 }
 
-export function makeSegment(units, fps, firstFrame, continuity) {
+export function makeSegment(units, ticks, firstTick, continuity) {
   const packets = [];
   packetize(packets, continuity, 0, pat);
   packetize(packets, continuity, pmtPid, pmt);
   for (const [index, unit] of units.entries()) {
-    const pcr = Math.round((firstFrame + index) * 90000 / fps);
+    const pcr = firstTick + Math.round(index * ticks / units.length);
     packetize(packets, continuity, videoPid, videoPes(unit, pcr + 63000), pcr, index === 0);
   }
   return Buffer.concat(packets);

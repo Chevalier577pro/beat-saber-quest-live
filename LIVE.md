@@ -1,48 +1,48 @@
 # Beat Saber Live sur Quest
 
-Cette version de test cible Beat Saber **1.40.8** sur Quest 3. Le casque produit deux vidéos pendant une partie solo et les envoie en HTTPS au service Render. La page affiche les vues côte à côte sur ordinateur et l'une sous l'autre sur téléphone.
+La préversion cible **Beat Saber 1.40.8** et **Quest 3**. Le site affiche deux lecteurs côte à côte sur ordinateur et l’un sous l’autre sur téléphone.
 
-- **Vue casque**. Caméra monoscopique qui suit la position et l'orientation de la caméra du joueur.
-- **Vue spectateur**. Caméra fixe dans la scène du jeu. L'avatar de base suit la tête et les deux sabres. Le modèle est défini séparément dans `src/utils/Live/live.cpp` pour pouvoir le remplacer par la suite.
+- **Vue casque**. L’APK Beat Saber Live envoie l’image du partage d’écran de Meta Quest. Elle reste active pendant les changements de chanson et dans les menus tant que le partage est autorisé.
+- **Vue spectateur**. Le QMOD ajoute une caméra dans Beat Saber, avec un avatar animé par le casque et les manettes. Elle se rattache à la nouvelle scène quand le jeu passe du menu à la partie et inversement. Le modèle est défini dans `src/utils/Live/live.cpp`.
 
-Cette version diffuse deux flux vidéo 640 × 360 à 24 i/s, sans piste audio. HLS ajoute quelques secondes de délai. Le rendu simultané, la fluidité et l'affichage du bouton dans l'application Discord restent à vérifier sur le Quest.
+La diffusion est publique tant que le partage est actif. Les deux flux sont vidéo uniquement et HLS ajoute quelques secondes de délai.
 
-## Préparer le serveur
+## Installer et lancer le partage
 
-Déployer `live/` comme service web Node.js sur Render. Le Blueprint `render.yaml` configure un service gratuit et génère une clé `LIVE_PUBLISH_KEY`. Pour un service configuré directement depuis la racine du dépôt, utiliser `npm --prefix live ci` à la compilation et `node live/server.js` au démarrage, puis ajouter une clé aléatoire d'au moins 32 caractères dans **Environment**. Le point de contrôle est `/healthz`.
+1. Installer le QMOD via ModsBeforeFriday et installer l’APK Beat Saber Live sur le Quest. Le QMOD remplace la préversion précédente et utilise Hollywood 1.2.2.
+2. Ouvrir Beat Saber Live dans **Sources inconnues**. Renseigner l’adresse du site et la valeur de `LIVE_PUBLISH_KEY` dans Render. La clé est enregistrée dans l’application.
+3. Appuyer sur **Partager l’écran et ouvrir Beat Saber**, puis autoriser le partage d’écran dans le casque. Pour arrêter, rouvrir Beat Saber Live et appuyer sur **Arrêter le partage**.
+4. Dans **Mod Settings → Discord Rich Presence**, activer **Quest Discord App** et **Stream spectator camera**. Le QMOD lit les mêmes informations depuis `live.json` dans le dossier du mod.
+5. Pour vérifier **Voir le live**, ouvrir son profil depuis un autre compte Discord.
 
-La page et les vidéos sont publiques pour les spectateurs. Seul le casque configuré avec la clé peut publier. Render garde une courte fenêtre de vidéo en mémoire.
+## Configurer les deux composants via USB
 
-## Installer sur le casque
+Créer un fichier local `live.json` avec l’URL HTTPS du site et la valeur de `LIVE_PUBLISH_KEY` du service Render. Garder ce fichier hors du dépôt.
 
-1. Vérifier la version de Beat Saber dans ModsBeforeFriday (MBF).
-2. Installer le QMOD de test via MBF. Il remplace Discord Rich Presence v0.3.5 et dépend de Hollywood 1.2.2. Garder le QMOD d'origine pour revenir à la version précédente via MBF.
-3. Créer un fichier local `live.json`. Utiliser l'URL HTTPS exacte du service et la valeur de `LIVE_PUBLISH_KEY` affichée dans **Environment** sur Render.
-
-   ```json
-   {
-     "url": "https://votre-service.onrender.com",
-     "publishKey": "COLLER_LA_CLE_RENDER_ICI"
-   }
-   ```
-
-4. Brancher le Quest, accepter le débogage USB et copier le fichier. Garder ce fichier et la clé hors du dépôt.
-
-   ```powershell
-   adb push live.json /sdcard/ModData/com.beatgames.beatsaber/Mods/DiscordRichPresence/live.json
-   ```
-
-5. Ouvrir Beat Saber. Dans **Mod Settings → Discord Rich Presence**, garder **Send Presence to Quest Discord App** activé et activer **Broadcast solo games live**. Lancer une chanson en solo. Désactiver le réglage quand tu souhaites arrêter les prochaines diffusions.
-6. Ouvrir l'URL publique et attendre l'apparition des deux vues. Vérifier **Voir le live** depuis un autre compte Discord, car Discord masque les boutons sur son propre profil.
-
-Au premier essai après une période d'inactivité, la formule gratuite peut mettre environ une minute à se réveiller. Ouvrir la page un peu avant de lancer la chanson.
-
-## Dépannage
-
-Filtrer les messages du mod avec `adb logcat`. Le code HTTP 204 indique qu'une caméra a envoyé assez de vidéo pour être lue. Le code 401 indique une clé différente de celle configurée sur Render. Un message demandant OpenGL ES 3 signifie que le moteur de capture utilisé dans ce QMOD ne peut pas encoder avec le mode graphique actif.
-
-```powershell
-adb logcat -d | Select-String 'Quest Live|Live camera|Discord RPC protocol reply|Hollywood'
+```json
+{
+  "url": "https://votre-service.onrender.com",
+  "publishKey": "COLLER_LA_CLE_RENDER_ICI"
+}
 ```
 
-Pour afficher le site en local, exécuter `npm --prefix live ci`, puis `npm --prefix live start` et ouvrir `http://localhost:10000`. Sans casque configuré, la page affiche l'état hors ligne.
+Copier le fichier dans le dossier du mod et dans le dossier de l’APK. L’APK importe puis supprime sa copie au prochain lancement.
+
+```powershell
+adb push live.json /sdcard/ModData/com.beatgames.beatsaber/Mods/DiscordRichPresence/live.json
+adb shell mkdir -p /sdcard/Android/data/fr.beatsaber.questlive.capture/files
+adb push live.json /sdcard/Android/data/fr.beatsaber.questlive.capture/files/live.json
+```
+
+## Serveur et dépannage
+
+Le Blueprint `render.yaml` crée un service web Node.js et génère la clé. Pour une configuration directe depuis la racine, utiliser `npm --prefix live ci` à la compilation et `node live/server.js` au démarrage. Le point de contrôle est `/healthz`. Le service gratuit peut prendre environ une minute à se réveiller après une période d’inactivité.
+
+Les journaux de l’APK indiquent quand la surface de capture démarre et quand Render accepte un flux. Le code HTTP 204 indique que le flux peut être lu. Le code 401 indique que la clé est refusée.
+
+```powershell
+adb logcat -s QuestLiveCapture
+adb shell tail -n 60 /sdcard/ModData/com.beatgames.beatsaber/logs2/DiscordRichPresence.log
+```
+
+Pour compiler l’APK sous Windows avec le SDK Android 36, exécuter `./quest-capture/build.ps1`. Pour le QMOD, suivre la section **Building** du README.

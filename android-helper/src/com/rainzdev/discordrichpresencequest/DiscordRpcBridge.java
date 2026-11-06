@@ -18,11 +18,41 @@ import android.os.Process;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import javax.net.ssl.HttpsURLConnection;
 
 public final class DiscordRpcBridge {
+    public static int livePovStatus(String origin) {
+        HttpsURLConnection connection = null;
+        try {
+            connection = (HttpsURLConnection) new URL(origin + "/api/live").openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(2500);
+            connection.setReadTimeout(2500);
+            if (connection.getResponseCode() != 200) return -1;
+            try (InputStream response = connection.getInputStream()) {
+                byte[] json = new byte[2048];
+                int used = 0;
+                while (used < json.length) {
+                    int read = response.read(json, used, json.length - used);
+                    if (read < 0) {
+                        JSONObject status = new JSONObject(new String(json, 0, used, StandardCharsets.UTF_8));
+                        return status.opt("pov") instanceof String ? 1 : 0;
+                    }
+                    used += read;
+                }
+                return -1;
+            }
+        } catch (IOException | JSONException ignored) {
+            return -1;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     public static int publishLiveSegment(String url, String key, String session, byte[] data) {
         HttpsURLConnection connection = null;
         try {

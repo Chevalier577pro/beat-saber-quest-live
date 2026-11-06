@@ -584,7 +584,6 @@ MAKE_HOOK_MATCH(AudioTimeSyncController_StartSong, &AudioTimeSyncController::Sta
     // StartSong without the standard level-selection path.
     if (!inMultiplayerGameplay && !currentBeatmap.empty()) {
         inSingleplayerGameplay = true;
-        QuestLive::Start(self);
     }
 }
 

@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: beat-saber-quest-live
+    runtime: node
+    plan: free
+    rootDir: live
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: LIVE_PUBLISH_KEY
+        generateValue: true

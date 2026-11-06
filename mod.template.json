@@ -1,0 +1,32 @@
+{
+  "_QPVersion": "0.1.2",
+  "name": "${mod_name}",
+  "id": "${mod_id}",
+  "version": "${version}",
+  "coverImage": "cover.jpg",
+  "author": "Jess",
+  "packageId": "com.beatgames.beatsaber",
+  "packageVersion": "1.40.8_7379",
+  "description": "A Beat Saber Quest mod for displaying stats on Discord",
+  "mbfManifestRequirements": {
+    "queryPackages": [
+      "com.discord"
+    ]
+  },
+  "dependencies": [
+    {
+      "version": "*",
+      "id": "morebuttons",
+      "downloadIfMissing": "https://github.com/Metalit/MoreButtons/releases/download/v1.0.4/MoreButtons.qmod"
+    }
+  ],
+  "modFiles": [],
+  "lateModFiles": [],
+  "libraryFiles": [],
+  "fileCopies": [
+    {
+      "name": "discord-rpc-helper.jar",
+      "destination": "/sdcard/ModData/com.beatgames.beatsaber/Mods/DiscordRichPresence/discord-rpc-helper.jar"
+    }
+  ]
+}

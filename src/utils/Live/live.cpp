@@ -349,7 +349,7 @@ namespace {
             return;
         }
         auto current = Camera::get_main();
-        if (!current || current.ptr() != headCamera.ptr() || !spectatorCamera) {
+        if (!current || !headCamera || !spectatorCamera || current.ptr() != headCamera.ptr()) {
             StopCapture();
             if (!current || Clock::now() < nextCameraAttempt) return;
             if (SystemInfo::get_graphicsDeviceType() != Rendering::GraphicsDeviceType::OpenGLES3) return;
@@ -369,8 +369,8 @@ namespace {
         lastFrame = frame;
         try {
             Tick();
-        } catch (const std::exception&) {
-            logger.warn("Quest Live spectator stopped after a camera error");
+        } catch (const std::exception& error) {
+            logger.warn("Quest Live spectator stopped after a camera error: {}", error.what());
             nextCameraAttempt = Clock::now() + std::chrono::seconds(3);
             StopCapture();
         }

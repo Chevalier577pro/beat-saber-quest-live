@@ -2,7 +2,7 @@
 
 La préversion cible **Beat Saber 1.40.8** et **Quest 3**. Le site affiche deux lecteurs côte à côte sur ordinateur et l’un sous l’autre sur téléphone.
 
-- **Vue casque**. L’APK Beat Saber Live envoie l’image du partage d’écran de Meta Quest. Elle reste active pendant les changements de chanson et dans les menus tant que le partage est autorisé.
+- **Vue casque**. L’APK Beat Saber Live envoie l’image du partage d’écran de Meta Quest. Le lecteur la recadre au centre en 16:9. Elle reste active pendant les changements de chanson et dans les menus tant que le partage est autorisé.
 - **Vue spectateur**. Le QMOD ajoute une caméra dans Beat Saber, avec un avatar animé par le casque et les manettes. Elle se rattache à la nouvelle scène quand le jeu passe du menu à la partie et inversement. Le modèle est défini dans `src/utils/Live/live.cpp`.
 
 La diffusion est publique tant que le partage est actif. Les deux flux sont vidéo uniquement et HLS ajoute quelques secondes de délai.

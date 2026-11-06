@@ -4,13 +4,21 @@
 #include "main.hpp"
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "hollywood/shared/CustomTypes/CameraCapture.hpp"
+#include "GlobalNamespace/BloomPrePass.hpp"
+#include "GlobalNamespace/BloomPrePassEffectContainerSO.hpp"
+#include "GlobalNamespace/BloomPrePassRendererSO.hpp"
+#include "GlobalNamespace/MainEffectContainerSO.hpp"
+#include "GlobalNamespace/MainEffectController.hpp"
 #include "GlobalNamespace/VRController.hpp"
 #include "UnityEngine/Application.hpp"
 #include "UnityEngine/Camera.hpp"
 #include "UnityEngine/CameraClearFlags.hpp"
 #include "UnityEngine/Collider.hpp"
+#include "UnityEngine/Color32.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Material.hpp"
+#include "UnityEngine/Mesh.hpp"
+#include "UnityEngine/MeshFilter.hpp"
 #include "UnityEngine/PrimitiveType.hpp"
 #include "UnityEngine/Quaternion.hpp"
 #include "UnityEngine/Rendering/GraphicsDeviceType.hpp"
@@ -193,8 +201,11 @@ namespace {
     UnityW<GameObject> head;
     std::array<UnityW<GameObject>, 2> hands;
     std::array<UnityW<GameObject>, 2> arms;
-    std::vector<UnityW<Material>> materials;
+    UnityW<Material> avatarMaterial;
+    std::vector<UnityW<Mesh>> avatarMeshes;
     constexpr int avatarLayer = 30;
+    constexpr int firstPersonLayer = 6;
+    constexpr int thirdPersonLayer = 3;
     bool restoreHeadMask = false;
     int lastFrame = -1;
     Clock::time_point nextStartAttempt;
@@ -209,11 +220,21 @@ namespace {
         part->set_layer(avatarLayer);
         part->get_transform()->set_localScale(scale);
         if (auto collider = part->GetComponent<Collider*>()) Object::Destroy(collider);
-        if (auto shader = Shader::Find("Unlit/Color")) {
-            auto material = Material::New_ctor(shader);
-            materials.emplace_back(material);
-            material->set_color(color);
-            part->GetComponent<Renderer*>()->set_sharedMaterial(material);
+        if (avatarMaterial) {
+            // Use an unlit shader present in the player. The default primitive
+            // material can turn entirely black in Beat Saber's unlit scenes.
+            auto mesh = part->GetComponent<MeshFilter*>()->get_mesh();
+            avatarMeshes.push_back(mesh);
+            auto normals = mesh->get_normals();
+            ArrayW<Color32> colors(mesh->get_vertexCount());
+            for (size_t i = 0; i < colors.size(); ++i) {
+                const auto normal = normals[i];
+                const float light = std::clamp(0.77f + normal.y * 0.13f - normal.z * 0.09f, 0.55f, 1.0f);
+                colors[i] = Color32::op_Implicit___UnityEngine__Color32(
+                    {color.r * light, color.g * light, color.b * light, 1.0f});
+            }
+            mesh->set_colors32(colors);
+            part->GetComponent<Renderer*>()->set_sharedMaterial(avatarMaterial.ptr());
         }
         return part;
     }
@@ -254,28 +275,56 @@ namespace {
         for (auto part : {body, head, hands[0], hands[1], arms[0], arms[1]}) {
             if (part) Object::Destroy(part.ptr());
         }
-        for (auto material : materials) {
-            if (material) Object::Destroy(material.ptr());
+        for (auto mesh : avatarMeshes) {
+            if (mesh) Object::Destroy(mesh.ptr());
         }
-        materials.clear();
+        avatarMeshes.clear();
+        if (avatarMaterial) Object::Destroy(avatarMaterial.ptr());
+        avatarMaterial = nullptr;
         spectatorCamera = headCamera = nullptr;
         body = head = nullptr;
         hands = arms = {};
     }
 
+    void CopyCameraEffects(GameObject* destination) {
+        using namespace GlobalNamespace;
+        // Both cameras use the same scene effect assets. The spectator
+        // prepass allocates its own render data instead of reusing the VR buffer.
+        if (auto source = headCamera->GetComponent<BloomPrePass*>();
+            source && source->get_enabled() && source->_bloomPrepassRenderer && source->_bloomPrePassEffectContainer) {
+            auto prepass = destination->AddComponent<BloomPrePass*>();
+            prepass->_bloomPrepassRenderer = source->_bloomPrepassRenderer;
+            prepass->_bloomPrePassEffectContainer = source->_bloomPrePassEffectContainer;
+            prepass->SetMode(BloomPrePass::Mode::RenderAndSetData);
+        }
+        if (auto source = headCamera->GetComponent<MainEffectController*>();
+            source && source->get_enabled() && source->_mainEffectContainer) {
+            auto effect = destination->AddComponent<MainEffectController*>();
+            effect->_mainEffectContainer = source->_mainEffectContainer;
+            effect->_fadeValue = source->_fadeValue;
+        }
+    }
+
     void CreateCamera(const std::shared_ptr<Session>& session, Vector3 position, Quaternion rotation, int mask) {
         auto object = GameObject::New_ctor("Quest Live Spectator");
+        object->SetActive(false);
         spectatorCamera = object->AddComponent<Camera*>();
         auto* camera = spectatorCamera.ptr();
+        camera->CopyFrom(headCamera.ptr());
         camera->set_enabled(false);
-        // Unlike the VR camera, this camera renders into its own color buffer.
-        camera->set_clearFlags(CameraClearFlags::SolidColor);
-        camera->set_backgroundColor({0.027f, 0.018f, 0.049f, 1.0f});
+        camera->set_targetTexture(nullptr);
+        const auto clear = camera->get_clearFlags();
+        if (clear == CameraClearFlags::Depth || clear == CameraClearFlags::Nothing) {
+            camera->set_clearFlags(CameraClearFlags::SolidColor);
+        }
         camera->set_nearClipPlane(0.13f);
-        camera->set_farClipPlane(headCamera->get_farClipPlane());
+        camera->set_depth(headCamera->get_depth() - 1.0f);
         camera->set_stereoTargetEye(StereoTargetEyeMask::None);
         camera->set_cullingMask(mask);
         camera->get_transform()->SetPositionAndRotation(position, rotation);
+        camera->ResetProjectionMatrix();
+        camera->ResetWorldToCameraMatrix();
+        CopyCameraEffects(object);
 
         auto capture = object->AddComponent<Hollywood::CameraCapture*>();
         capture->onOutputUnit = [session, gop = Gop{}](uint8_t* data, size_t size) mutable {
@@ -286,6 +335,7 @@ namespace {
             }
         };
         capture->Init(640, 360, frameRate, 1'100'000, 66.0f, false);
+        object->SetActive(true);
     }
 
     bool Enabled() {
@@ -302,13 +352,21 @@ namespace {
         const int avatarBit = 1 << avatarLayer;
         restoreHeadMask = (mask & avatarBit) != 0;
         headCamera->set_cullingMask(mask & ~avatarBit);
-        body = MakePart(PrimitiveType::Capsule, {0.15f, 0.18f, 0.35f, 1}, {0.37f, 0.34f, 0.23f});
-        head = MakePart(PrimitiveType::Cube, {0.65f, 0.67f, 0.9f, 1}, {0.23f, 0.19f, 0.24f});
+        if (auto shader = Shader::Find("Hidden/Internal-Colored")) {
+            avatarMaterial = Material::New_ctor(shader);
+            avatarMaterial->set_renderQueue(2000);
+            avatarMaterial->SetInt("_Cull", 2);
+        } else {
+            logger.warn("Quest Live could not load the avatar's unlit shader");
+        }
+        body = MakePart(PrimitiveType::Capsule, {0.16f, 0.42f, 0.76f, 1}, {0.37f, 0.34f, 0.23f});
+        head = MakePart(PrimitiveType::Cube, {0.72f, 0.83f, 0.95f, 1}, {0.23f, 0.19f, 0.24f});
         hands[0] = MakePart(PrimitiveType::Sphere, {1, 0.18f, 0.35f, 1}, {0.15f, 0.15f, 0.15f});
         hands[1] = MakePart(PrimitiveType::Sphere, {0.18f, 0.6f, 1, 1}, {0.15f, 0.15f, 0.15f});
         for (auto& arm : arms) arm = MakePart(PrimitiveType::Capsule, {0.4f, 0.43f, 0.64f, 1}, {0.1f, 0.1f, 0.1f});
         MoveAvatar(headPose.ptr());
-        CreateCamera(session, spectatorPosition, Quaternion::LookRotation(Subtract(focus, spectatorPosition)), mask | avatarBit);
+        const int spectatorMask = (mask | avatarBit | (1 << thirdPersonLayer)) & ~(1 << firstPersonLayer);
+        CreateCamera(session, spectatorPosition, Quaternion::LookRotation(Subtract(focus, spectatorPosition)), spectatorMask);
         logger.info("Quest Live spectator capture started");
     }
 

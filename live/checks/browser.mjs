@@ -237,6 +237,14 @@ try {
   );
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(1000);
+  await page.locator("#fullscreen-all").click();
+  await page.waitForFunction(
+    () => document.fullscreenElement === document.querySelector("main"),
+  );
+  assert.equal(await page.locator(".pov").isVisible(), true);
+  assert.equal(await page.locator(".avatar").isVisible(), true);
+  await page.keyboard.press("f");
+  await page.waitForFunction(() => !document.fullscreenElement);
   await page.locator("#volume").fill("35");
   assert.equal(await page.locator("#program").evaluate((v) => v.volume), 0.35);
   await page.locator('button[data-layout="avatar"]').click();

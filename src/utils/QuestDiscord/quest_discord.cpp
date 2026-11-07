@@ -964,10 +964,14 @@ namespace {
         };
         // Enqueue while holding only the short-lived state lock; the dispatcher
         // performs JNI and Binder work after this gameplay callback returns.
-        try {
-            if (getConfig().BroadcastLive.GetValue()) {
+        if (getConfig().BroadcastLive.GetValue()) {
+            try {
                 QuestLive::UpdateActivity(BuildPublicSnapshot(frame["args"]["activity"]).dump());
+            } catch (const std::exception& error) {
+                logger.warn("Live activity snapshot unavailable: {}", error.what());
             }
+        }
+        try {
             GetFrameDispatcher().Enqueue(std::move(frame));
             logger.debug("Quest Discord activity queued: {}", g_state.phase);
         } catch (const std::exception& error) {

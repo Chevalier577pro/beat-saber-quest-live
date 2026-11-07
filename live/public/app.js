@@ -83,6 +83,17 @@ document
   .addEventListener("click", () =>
     setCinema(!main.classList.contains("cinema")),
   );
+async function toggleFullscreen() {
+  if (document.fullscreenElement) return document.exitFullscreen?.();
+  try {
+    await main.requestFullscreen();
+  } catch {
+    setCinema(true);
+  }
+}
+document
+  .querySelector("#fullscreen-all")
+  .addEventListener("click", toggleFullscreen);
 for (const camera of cameras)
   camera.element
     .querySelector(".fullscreen")
@@ -138,7 +149,18 @@ volume.addEventListener("input", () => {
   updateAudio();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.repeat) return;
+  if (
+    event.repeat ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.target.closest('input,textarea,select,[contenteditable="true"]')
+  )
+    return;
+  if (event.key.toLowerCase() === "f") {
+    event.preventDefault();
+    toggleFullscreen();
+  }
   if (
     event.key.toLowerCase() === "t" &&
     !event.ctrlKey &&
@@ -470,7 +492,7 @@ async function refresh() {
     if (status.textContent !== label) status.textContent = label;
     const help = live
       ? (matchMedia("(pointer: fine)").matches
-          ? "M : son · T : cinéma. "
+          ? "M : son · T : cinéma · F : plein écran. "
           : "") + "Les deux vues partagent la même lecture."
       : "Le live est arrêté. La page se reconnectera automatiquement au prochain partage.";
     if (hint.textContent !== help) hint.textContent = help;

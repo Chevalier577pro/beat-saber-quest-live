@@ -31,7 +31,7 @@ Validation automatique : compilation APK/ARM64, décodage AVC/AAC avec FFmpeg et
 
 ## Site 0.3.6-live.8 : activité et nouvelle présentation
 
-Le site est réorganisé autour du live, avec une identité rouge/cyan, un mode cinéma, des vues agrandissables et une présentation adaptée au téléphone, y compris en paysage. Le son, le volume, le retour au direct, les préférences de vue et la reconnexion restent communs aux deux images. Le raccourci M gère le son et T le mode cinéma. La typographie Barlow Condensed est hébergée sur le site : source Google Fonts, licence SIL OFL 1.1 dans `live/public/fonts/OFL.txt`.
+Le site est réorganisé autour du live, avec une identité rouge/cyan, un mode cinéma, des vues agrandissables et une présentation adaptée au téléphone, y compris en paysage. Le son, le volume, le retour au direct, les préférences de vue et la reconnexion restent communs aux deux images. Le raccourci M gère le son, T le mode cinéma et F le plein écran. Le bouton de plein écran général garde les deux vues ; chaque vue possède aussi son bouton d’agrandissement. La typographie Barlow Condensed est hébergée sur le site : source Google Fonts, licence SIL OFL 1.1 dans `live/public/fonts/OFL.txt`.
 
 Le QMOD **0.3.6-live.8** transmet aussi une copie des champs publics de l’activité qu’il envoie à Discord. Le site présente la chanson, l’artiste, les mappeurs, la pochette, la difficulté, les compteurs publiés et le temps restant. Une carte séparée reprend les textes exacts de l’activité Discord. Les données suivent les réglages du mod : une information désactivée n’est pas publiée, et la phase reste neutre si le statut est masqué. Les menus et la pause ne rendent pas le live hors ligne tant que le partage vidéo continue.
 

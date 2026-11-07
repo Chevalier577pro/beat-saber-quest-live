@@ -2168,3 +2168,21 @@ main:fullscreen[data-layout="avatar"] .pov {
     height: 45px;
   }
 }
+
+main:fullscreen #fullscreen-all {
+  display: none;
+}
+@media (max-width: 680px) {
+  #fullscreen-all {
+    width: 32px;
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+}
+@media (max-width: 360px) {
+  #fullscreen-all {
+    width: 29px;
+    padding-left: 3px;
+    padding-right: 3px;
+  }
+}

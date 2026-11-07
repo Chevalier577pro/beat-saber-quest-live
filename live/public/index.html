@@ -20,10 +20,24 @@
           <div class="live-actions">
             <p id="status" class="status" role="status">Vérification du live</p>
             <button id="audio-toggle" type="button" aria-pressed="false" disabled>Activer le son</button>
+            <label class="volume-control" for="volume">Volume <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume du direct"></label>
           </div>
         </div>
         <p class="intro">Une partie, deux points de vue.</p>
       </header>
+      <div class="viewer-controls">
+        <div class="view-switcher" role="group" aria-label="Vues affichées">
+          <button type="button" data-layout="both" aria-pressed="true">Deux vues</button>
+          <button type="button" data-layout="pov" aria-pressed="false">Casque</button>
+          <button type="button" data-layout="avatar" aria-pressed="false">Spectateur</button>
+        </div>
+        <div class="viewer-tools">
+          <button id="live-edge" type="button" disabled>Revenir au direct</button>
+          <button id="copy-link" type="button">Copier le lien</button>
+          <button id="exit-fullscreen" type="button" hidden>Quitter le plein écran</button>
+        </div>
+      </div>
+      <video id="program" class="program" playsinline muted hidden aria-hidden="true" tabindex="-1"></video>
       <div class="views">
         <section class="camera pov" data-camera="pov" aria-labelledby="pov-title">
           <div class="screen">
@@ -35,12 +49,14 @@
               <p>En attente de la vue casque</p>
             </div>
             <video playsinline muted controls hidden aria-label="Vue casque en direct"></video>
-            <video id="program" class="program" playsinline muted hidden aria-hidden="true"></video>
             <canvas hidden role="img" aria-label="Vue casque en direct"></canvas>
+            <span class="buffering" aria-hidden="true">Reconnexion…</span>
           </div>
           <div class="caption">
             <span class="number" aria-hidden="true">01</span>
             <div><h2 id="pov-title">Vue casque</h2><p>Première personne · POV</p></div>
+            <span class="resolution" aria-label="Résolution de la vue casque"></span>
+            <button class="fullscreen" type="button" aria-label="Agrandir la vue casque" title="Agrandir la vue casque"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
             <span class="indicator" aria-hidden="true"></span>
           </div>
         </section>
@@ -55,15 +71,18 @@
             </div>
             <video playsinline muted controls hidden aria-label="Vue spectateur en direct"></video>
             <canvas hidden role="img" aria-label="Vue spectateur en direct"></canvas>
+            <span class="buffering" aria-hidden="true">Reconnexion…</span>
           </div>
           <div class="caption">
             <span class="number" aria-hidden="true">02</span>
             <div><h2 id="avatar-title">Vue spectateur</h2><p>Troisième personne · Avatar</p></div>
+            <span class="resolution" aria-label="Résolution de la vue spectateur"></span>
+            <button class="fullscreen" type="button" aria-label="Agrandir la vue spectateur" title="Agrandir la vue spectateur"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3H3v5h5m8-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
             <span class="indicator" aria-hidden="true"></span>
           </div>
         </section>
       </div>
-      <p class="footnote">Les vues apparaissent ici dès le début de la diffusion.</p>
+      <p id="viewer-hint" class="footnote">Les vues apparaissent ici dès le début de la diffusion. Active le son pour entendre le jeu.</p>
     </main>
   </body>
 </html>

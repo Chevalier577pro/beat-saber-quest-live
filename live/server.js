@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
@@ -37,16 +37,34 @@ export async function liveServer(key) {
   ])));
   const cameras = new Map();
   const uploading = new Set();
+  const retired = new Map();
+  const bootId = randomBytes(4).toString('hex');
   let nextStream = 0;
   const sockets = new WebSocketServer({noServer: true, perMessageDeflate: false, maxPayload: 1024});
   const discard = feed => { for (const viewer of feed?.viewers ?? []) viewer.close(1001); };
-
-  const server = createServer(async (req, res) => {
-    const path = req.url.split('?', 1)[0];
+  const retire = (view, session) => {
+    retired.set(view + ':' + session, Date.now() + 120_000);
+    if (retired.size > 128) retired.delete(retired.keys().next().value);
+  };
+  const cleanup = () => {
     const now = Date.now();
+    for (const [id, until] of retired) if (until <= now) retired.delete(id);
     for (const [view, feed] of cameras) {
       if (now - feed.last > expiresAfter) { discard(feed); cameras.delete(view); }
     }
+  };
+  const housekeeper = setInterval(() => {
+    cleanup();
+    for (const viewer of sockets.clients) {
+      if (viewer.alive === false) viewer.terminate();
+      else { viewer.alive = false; viewer.ping(); }
+    }
+  }, 15_000);
+  housekeeper.unref();
+
+  const server = createServer(async (req, res) => {
+    const path = req.url.split('?', 1)[0];
+    cleanup();
 
     if (req.method === 'GET' && files.has(path)) {
       const [body, type] = files.get(path);
@@ -76,20 +94,32 @@ export async function liveServer(key) {
       const session = req.headers['x-live-session'] ?? '';
       if (!/^[a-f0-9]{16,32}$/.test(session)) return json(res, 400, {error: 'Session invalide'});
       if (req.method === 'DELETE') {
+        retire(view, session);
         if (cameras.get(view)?.session === session) { discard(cameras.get(view)); cameras.delete(view); }
         return send(res, 204, 'text/plain');
       }
+      const uploadId = view + ':' + session;
+      if (retired.has(uploadId)) return json(res, 410, {error: 'Diffusion terminée'});
       const combined = view === 'sync';
       const length = Number(req.headers['content-length']);
       if (!Number.isSafeInteger(length) || length < 5) {
         return json(res, 400, {error: 'Segment invalide'});
       }
       if (length > (combined ? 3_000_000 : maxBytes)) return json(res, 413, {error: 'Segment trop volumineux'});
-      if (uploading.has(view)) return json(res, 409, {error: 'Transfert déjà en cours'});
-      uploading.add(view);
+      if (uploading.has(uploadId) || uploading.size >= 6) return json(res, 409, {error: 'Transfert déjà en cours'});
+      const sequence = req.headers['x-live-sequence'] === undefined ? null : Number(req.headers['x-live-sequence']);
+      if (sequence !== null && (!Number.isSafeInteger(sequence) || sequence < 0)) return json(res, 400, {error: 'Ordre vidéo invalide'});
+      uploading.add(uploadId);
       try {
         const chunks = [];
-        for await (const chunk of req) chunks.push(chunk);
+        let received = 0;
+        for await (const chunk of req) {
+          received += chunk.length;
+          if (received > length) return json(res, 413, {error: 'Segment trop volumineux'});
+          chunks.push(chunk);
+        }
+        // A stop or a newer publisher may have arrived during this upload.
+        if (retired.has(uploadId)) return json(res, 410, {error: 'Diffusion terminée'});
         const body = Buffer.concat(chunks);
         const units = combined ? null : readGop(body, fps);
         const durationUs = Number(req.headers['x-live-duration-us'] ?? Math.round((units?.length ?? 0) * 1e6 / fps));
@@ -101,10 +131,14 @@ export async function liveServer(key) {
         if (!units && !program) return json(res, 422, {error: 'Vidéo H.264 invalide'});
         const ticks = Math.round(durationUs * 0.09);
         let feed = cameras.get(view);
+        if (feed?.session === session && sequence !== null && sequence <= feed.lastSequence) {
+          return json(res, 409, {error: 'Segment déjà remplacé'});
+        }
         if (feed?.session !== session || feed.hasAudio !== hasAudio) {
+          if (feed && feed.session !== session) retire(view, feed.session);
           discard(feed);
           feed = {
-            session, id: session + '-' + nextStream++, firstTick: 0,
+            session, id: session + '-' + bootId + '-' + nextStream++, firstTick: 0, lastSequence: -1,
             continuity: new Map(), segments: [], sequence: 0, hasAudio, viewers: new Set(),
           };
           cameras.set(view, feed);
@@ -120,17 +154,18 @@ export async function liveServer(key) {
           else if (viewer.readyState === WebSocket.OPEN) viewer.send(data);
         }
         feed.firstTick += ticks;
+        if (sequence !== null) feed.lastSequence = sequence;
         feed.last = Date.now();
         return send(res, feed.segments.length >= 2 ? 204 : 202, 'text/plain');
       } catch {
         if (!res.destroyed) return json(res, 400, {error: 'Transfert interrompu'});
       } finally {
-        uploading.delete(view);
+        uploading.delete(uploadId);
       }
       return;
     }
 
-    const hls = /^\/live\/(pov|avatar|sync)\/([a-f0-9]{16,32}-\d+)\/(index\.m3u8|\d+\.ts)$/.exec(path);
+    const hls = /^\/live\/(pov|avatar|sync)\/([a-f0-9]{16,32}-[a-f0-9]{8}-\d+)\/(index\.m3u8|\d+\.ts)$/.exec(path);
     if (req.method === 'GET' && hls) {
       const [, view, session, file] = hls;
       const feed = cameras.get(view);
@@ -149,20 +184,22 @@ export async function liveServer(key) {
     return json(res, 404, {error: 'Introuvable'});
   });
   server.on('upgrade', (request, socket, head) => {
-    const match = /^\/live\/sync\/([a-f0-9]{16,32}-\d+)\/live\.ts$/.exec(request.url);
+    const match = /^\/live\/sync\/([a-f0-9]{16,32}-[a-f0-9]{8}-\d+)\/live\.ts$/.exec(request.url);
     const feed = cameras.get('sync');
     if (!match || !feed || feed.id !== match[1] || Date.now() - feed.last > expiresAfter) {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       return;
     }
     sockets.handleUpgrade(request, socket, head, viewer => {
+      viewer.alive = true;
+      viewer.on('pong', () => { viewer.alive = true; });
       feed.viewers.add(viewer);
       viewer.on('error', () => viewer.terminate());
       viewer.on('close', () => feed.viewers.delete(viewer));
       viewer.send(feed.segments.at(-1).data);
     });
   });
-  server.on('close', () => { for (const viewer of sockets.clients) viewer.terminate(); sockets.close(); });
+  server.on('close', () => { clearInterval(housekeeper); for (const viewer of sockets.clients) viewer.terminate(); sockets.close(); });
   return server;
 }
 

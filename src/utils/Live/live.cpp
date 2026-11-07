@@ -13,6 +13,7 @@
 #include "GlobalNamespace/MainEffectContainerSO.hpp"
 #include "GlobalNamespace/MainEffectController.hpp"
 #include "GlobalNamespace/VRController.hpp"
+#include "GlobalNamespace/VRCenterAdjust.hpp"
 #include "GlobalNamespace/PlayerTransforms.hpp"
 #include "UnityEngine/Behaviour.hpp"
 #include "UnityEngine/Application.hpp"
@@ -134,6 +135,14 @@ namespace {
                     if (stopped) return;
                     work.swap(pending);
                 }
+                if (Clock::now() >= nextShaderCheck) {
+                    try {
+                        VivifySupport::PrepareSingleViewMaps();
+                    } catch (const std::exception& error) {
+                        logger.warn("Quest Live could not prepare Vivify camera shaders: {}", error.what());
+                    }
+                    nextShaderCheck = Clock::now() + std::chrono::seconds(30);
+                }
                 if (Clock::now() >= nextCheck) {
                     const auto status = QuestLive::PovStatus(settings.url);
                     if (status >= 0) {
@@ -141,14 +150,6 @@ namespace {
                         povLastSeen = status > 0 ? Clock::now().time_since_epoch().count() : 0;
                     }
                     nextCheck = Clock::now() + std::chrono::seconds(3);
-                }
-                if (PovActive() && Clock::now() >= nextShaderCheck) {
-                    try {
-                        VivifySupport::PrepareSingleViewMaps();
-                    } catch (const std::exception& error) {
-                        logger.warn("Quest Live could not prepare Vivify camera shaders: {}", error.what());
-                    }
-                    nextShaderCheck = Clock::now() + std::chrono::seconds(30);
                 }
                 if (!work.empty() && LegacyPovActive()) {
                     const auto status = QuestLive::Upload(settings.url + "/api/ingest/avatar", settings.key, id, work);
@@ -450,6 +451,13 @@ namespace {
             if (SystemInfo::get_graphicsDeviceType() != Rendering::GraphicsDeviceType::OpenGLES3) return;
             StartCapture(session, current);
         }
+        const auto now = Clock::now();
+        if (surfaceOutput) {
+            const bool render = now >= nextRender;
+            spectatorCamera->set_enabled(render);
+            // Skinning, IK and camera reflection only need to run for captured frames.
+            if (!render) return;
+        }
         auto pose = headCamera->get_transform();
         const auto trackedHand = [&](size_t side) -> Transform* {
             auto controller = controllers[side];
@@ -473,24 +481,15 @@ namespace {
         }
         SyncModEffects();
         if (surfaceOutput) {
-            const auto now = Clock::now();
-            const bool render = now >= nextRender;
-            spectatorCamera->set_enabled(render);
-            if (render) {
-                if (renderedAt) SpectatorOutput::Frame(surfaceOutput, renderedAt);
-                renderedAt = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
-                constexpr auto interval = std::chrono::nanoseconds(1'000'000'000 / SpectatorOutput::framesPerSecond);
-                nextRender = nextRender + interval;
-                if (nextRender <= now) nextRender = now + interval;
-            }
+            if (renderedAt) SpectatorOutput::Frame(surfaceOutput, renderedAt);
+            renderedAt = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+            constexpr auto interval = std::chrono::nanoseconds(1'000'000'000 / SpectatorOutput::framesPerSecond);
+            nextRender = nextRender + interval;
+            if (nextRender <= now) nextRender = now + interval;
         }
     }
 
-    MAKE_HOOK_MATCH(LiveControllerUpdate, &VRController::Update, void, VRController* self) {
-        LiveControllerUpdate(self);
-        const auto node = self->get_node();
-        if (node == XR::XRNode::LeftHand) controllers[0] = self;
-        if (node == XR::XRNode::RightHand) controllers[1] = self;
+    void TickOnce() {
         const auto frame = Time::get_frameCount();
         if (frame == lastFrame) return;
         lastFrame = frame;
@@ -503,11 +502,25 @@ namespace {
         }
     }
 
+    MAKE_HOOK_MATCH(LiveControllerUpdate, &VRController::Update, void, VRController* self) {
+        LiveControllerUpdate(self);
+        const auto node = self->get_node();
+        if (node == XR::XRNode::LeftHand) controllers[0] = self;
+        if (node == XR::XRNode::RightHand) controllers[1] = self;
+        TickOnce();
+    }
+
+    MAKE_HOOK_MATCH(LiveCenterUpdate, &GlobalNamespace::VRCenterAdjust::Update, void, GlobalNamespace::VRCenterAdjust* self) {
+        LiveCenterUpdate(self);
+        TickOnce();
+    }
+
 
 }
 
 void QuestLive::InstallHooks() {
     INSTALL_HOOK(logger, LiveControllerUpdate);
+    INSTALL_HOOK(logger, LiveCenterUpdate);
 }
 
 std::string QuestLive::WatchUrl() {

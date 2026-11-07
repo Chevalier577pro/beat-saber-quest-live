@@ -41,6 +41,7 @@ public final class CaptureService extends Service {
     private static final String STOP = "fr.beatsaber.questlive.capture.STOP";
     static volatile boolean running;
     static volatile String status = "Partage arrêté";
+    static volatile String details = "";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ThreadPoolExecutor uploads = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
@@ -52,6 +53,11 @@ public final class CaptureService extends Service {
     private String key;
     private String session;
     private int uploadedSegments;
+    private long nextSequence;
+    private volatile long lastUploadMs;
+    private volatile int droppedSegments;
+    private NetworkQuality networkQuality;
+    private boolean audioEnabled;
 
     private final MediaProjection.Callback callback = new MediaProjection.Callback() {
         @Override public void onStop() {
@@ -73,6 +79,9 @@ public final class CaptureService extends Service {
         SharedPreferences settings = CaptureActivity.settings(this);
         origin = settings.getString("url", "");
         key = settings.getString("key", "");
+        audioEnabled = settings.getBoolean("audio", true);
+        int quality = settings.getInt("quality", 1);
+        networkQuality = new NetworkQuality(quality == 0 ? 3_000_000 : quality == 2 ? 10_000_000 : 7_000_000);
         session = UUID.randomUUID().toString().replace("-", "");
         Intent data = Build.VERSION.SDK_INT >= 33
                 ? intent.getParcelableExtra("projection", Intent.class)
@@ -123,7 +132,8 @@ public final class CaptureService extends Service {
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
-            format.setInteger(MediaFormat.KEY_BIT_RATE, 7_000_000);
+            int activeBitrate = networkQuality.bitrate();
+            format.setInteger(MediaFormat.KEY_BIT_RATE, activeBitrate);
             format.setInteger(MediaFormat.KEY_FRAME_RATE, FrameComposer.FPS);
             format.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, .25f);
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
@@ -145,6 +155,14 @@ public final class CaptureService extends Service {
             long nextKeyframe = nextFrame + 250_000_000L;
             while (!stopping) {
                 long now = System.nanoTime();
+                int desiredBitrate = networkQuality.bitrate();
+                if (desiredBitrate != activeBitrate) {
+                    Bundle bitrate = new Bundle();
+                    bitrate.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, desiredBitrate);
+                    encoder.setParameters(bitrate);
+                    activeBitrate = desiredBitrate;
+                    Log.i("QuestLiveCapture", "Uplink bitrate " + activeBitrate);
+                }
                 if (now >= nextKeyframe) {
                     Bundle parameters = new Bundle();
                     parameters.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
@@ -177,7 +195,9 @@ public final class CaptureService extends Service {
                         packet.write(segment.bytes, 0, segment.bytes.length);
                         if (hasAudio) audio.append(packet, segment.startUs, segment.durationUs);
                         byte[] bytes = packet.toByteArray();
-                        uploads.execute(() -> publish(bytes, segment.durationUs, hasAudio));
+                        long sequence = nextSequence++;
+                        if (uploads.getQueue().remainingCapacity() == 0) droppedSegments++;
+                        uploads.execute(() -> publish(bytes, segment.durationUs, hasAudio, sequence));
                     }
                 } finally {
                     encoder.releaseOutputBuffer(index, false);
@@ -206,7 +226,7 @@ public final class CaptureService extends Service {
     }
 
     private GameAudio startAudio() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return null;
+        if (!audioEnabled || checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return null;
         try {
             int uid = getPackageManager().getApplicationInfo("com.beatgames.beatsaber", 0).uid;
             return new GameAudio(projection, uid);
@@ -240,11 +260,16 @@ public final class CaptureService extends Service {
         return input.hasRemaining() ? new byte[0] : out.toByteArray();
     }
 
-    private void publish(byte[] bytes, long durationUs, boolean hasAudio) {
+    private void publish(byte[] bytes, long durationUs, boolean hasAudio, long sequence) {
         if (stopping) return;
         attemptedUpload = true;
         long startedAt = System.nanoTime();
-        int code = request("POST", bytes, durationUs, hasAudio);
+        int code = request("POST", bytes, durationUs, hasAudio, sequence);
+        lastUploadMs = (System.nanoTime() - startedAt) / 1_000_000;
+        networkQuality.sample(lastUploadMs, Math.max(1, durationUs / 1000), code == 202 || code == 204);
+        details = String.format(java.util.Locale.FRANCE, "720p · %.1f Mb/s · envoi %d ms · son %s%s",
+                networkQuality.bitrate() / 1_000_000.0, lastUploadMs, hasAudio ? "activé" : "désactivé",
+                droppedSegments > 0 ? " · Wi-Fi instable" : "");
         if (++uploadedSegments % 40 == 0) {
             Log.i("QuestLiveCapture", "Segment " + durationUs / 1000 + " ms; upload "
                     + (System.nanoTime() - startedAt) / 1_000_000 + " ms; HTTP " + code);
@@ -253,6 +278,7 @@ public final class CaptureService extends Service {
         String next = code == 204 ? "Vues synchronisées en direct"
                 : code == 202 ? "Préparation du direct"
                 : code == 401 ? "Clé de diffusion refusée"
+                : code == 410 ? "Diffusion remplacée. Relance le partage."
                 : "Connexion à Render en cours";
         if (!next.equals(status)) {
             status = next;
@@ -261,9 +287,10 @@ public final class CaptureService extends Service {
                 if (!stopping) getSystemService(NotificationManager.class).notify(1, notification());
             });
         }
+        if (code == 401 || code == 410) main.post(this::stopSelf);
     }
 
-    private int request(String method, byte[] bytes, long durationUs, boolean hasAudio) {
+    private int request(String method, byte[] bytes, long durationUs, boolean hasAudio, long sequence) {
         HttpsURLConnection connection = null;
         try {
             connection = (HttpsURLConnection) new URL(origin + "/api/ingest/sync").openConnection();
@@ -277,6 +304,7 @@ public final class CaptureService extends Service {
                 connection.setRequestProperty("Content-Type", "application/octet-stream");
                 connection.setRequestProperty("X-Live-Duration-Us", Long.toString(durationUs));
                 connection.setRequestProperty("X-Live-Audio", hasAudio ? "1" : "0");
+                connection.setRequestProperty("X-Live-Sequence", Long.toString(sequence));
                 connection.setFixedLengthStreamingMode(bytes.length);
                 connection.setDoOutput(true);
                 try (OutputStream output = connection.getOutputStream()) {
@@ -295,7 +323,7 @@ public final class CaptureService extends Service {
         stopping = true;
         running = false;
         uploads.getQueue().clear();
-        if (attemptedUpload) uploads.execute(() -> request("DELETE", null, 0, false));
+        if (attemptedUpload) uploads.execute(() -> request("DELETE", null, 0, false, 0));
         uploads.shutdown();
         if (projection != null) {
             projection.unregisterCallback(callback);

@@ -37,6 +37,7 @@ namespace {
     std::vector<Bone> bones;
     float scale = 1;
     Quaternion bodyRotation;
+    float previousPoseTime = -1;
     int headIndex = -1;
     std::array<std::array<int, 3>, 2> armIndices;
 
@@ -193,9 +194,12 @@ void HumanAvatar::Update(Transform* headset, Transform* origin, Transform* left,
     if(!root||headIndex<0) return;
     const auto up=origin?origin->get_up():Vector3{0,1,0};
     auto forward=headset->get_forward();
+    const float now = Time::get_unscaledTime();
+    const float elapsed = previousPoseTime < 0 ? 1.f / 30.f : std::clamp(now - previousPoseTime, 0.f, .1f);
+    previousPoseTime = now;
     forward=Sub(forward,Mul(up,Dot(forward,up)));
     if(forward.get_sqrMagnitude()>.01f) {
-        bodyRotation=Quaternion::Slerp(bodyRotation,Quaternion::LookRotation(forward,up),std::clamp(Time::get_unscaledDeltaTime()*6.f,0.f,1.f));
+        bodyRotation=Quaternion::Slerp(bodyRotation,Quaternion::LookRotation(forward,up),1.f-std::exp(-elapsed*6.f));
     }
     const auto position=headset->get_position();
     root->get_transform()->SetPositionAndRotation(Sub(position,Rotate(bodyRotation,Mul(bones[headIndex].worldPosition,scale))),bodyRotation);
@@ -207,4 +211,5 @@ void HumanAvatar::Stop() {
     if(root) Object::Destroy(root.ptr());
     if(mesh) Object::Destroy(mesh.ptr());
     root=nullptr;mesh=nullptr;bones.clear();headIndex=-1;
+    previousPoseTime=-1;
 }

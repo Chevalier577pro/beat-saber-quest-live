@@ -6,7 +6,7 @@
   "info": {
     "name": "Discord Rich Presence",
     "id": "discordrichpresence",
-    "version": "0.3.6-live.6",
+    "version": "0.3.6-live.7",
     "url": "https://github.com/RainzDev/BSQ_DiscordRichPresence",
     "additionalData": {
       "overrideSoName": "libdiscordrichpresence.so",

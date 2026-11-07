@@ -1,6 +1,14 @@
 const status = document.querySelector('#status');
 const audioButton = document.querySelector('#audio-toggle');
 const program = document.querySelector('#program');
+const main = document.querySelector('main');
+const volume = document.querySelector('#volume');
+const liveEdge = document.querySelector('#live-edge');
+const hint = document.querySelector('#viewer-hint');
+const preferences = {
+  get(key, fallback) { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(key, value); } catch {} },
+};
 const cameras = Array.from(document.querySelectorAll('[data-camera]'), (element) => ({
   element,
   view: element.dataset.camera,
@@ -18,9 +26,65 @@ let programGeneration = 0;
 let hasAudio = false;
 let wantsAudio = false;
 const failedRealtime = new Set();
+let probe = null;
+let probeAfter = 0;
+let connectedAt = 0;
+let lastFrameAt = 0;
+let lastMediaTime = -1;
+let savedLayout = null;
+let refreshing = false;
+let refreshTimer;
+volume.value = String(Math.max(0, Math.min(100, Number(preferences.get('volume', '80')) || 0)));
+program.volume = Number(volume.value) / 100;
+
+function setLayout(layout) {
+  if (!['both', 'pov', 'avatar'].includes(layout)) layout = 'both';
+  main.dataset.layout = layout;
+  for (const button of document.querySelectorAll('[data-layout]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.layout === layout));
+  }
+  preferences.set('layout', layout);
+}
+setLayout(preferences.get('layout', 'both'));
+for (const button of document.querySelectorAll('[data-layout]')) button.addEventListener('click', () => setLayout(button.dataset.layout));
+for (const camera of cameras) camera.element.querySelector('.fullscreen').addEventListener('click', async () => {
+  savedLayout = main.dataset.layout;
+  setLayout(camera.view);
+  try { await main.requestFullscreen(); } catch { savedLayout = null; }
+});
+document.addEventListener('fullscreenchange', () => {
+  document.querySelector('#exit-fullscreen').hidden = !document.fullscreenElement;
+  if (!document.fullscreenElement && savedLayout) { setLayout(savedLayout); savedLayout = null; }
+});
+document.querySelector('#exit-fullscreen').addEventListener('click', () => document.exitFullscreen?.());
+document.querySelector('#copy-link').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  try { await navigator.clipboard.writeText(location.origin + '/'); button.textContent = 'Lien copié'; }
+  catch { button.textContent = 'Copie l’adresse du navigateur'; }
+  setTimeout(() => { button.textContent = 'Copier le lien'; }, 1800);
+});
+function seekLive() {
+  if (!program.buffered.length) return;
+  const edge = program.buffered.end(program.buffered.length - 1);
+  const start = program.buffered.start(program.buffered.length - 1);
+  if (edge - program.currentTime > .6) program.currentTime = Math.max(start, edge - .3);
+  program.play().catch(() => {});
+}
+liveEdge.addEventListener('click', seekLive);
+volume.addEventListener('input', () => {
+  program.volume = Number(volume.value) / 100;
+  preferences.set('volume', volume.value);
+  updateAudio();
+});
+document.addEventListener('keydown', event => {
+  if (event.key.toLowerCase() === 'm' && !event.ctrlKey && !event.metaKey && !event.altKey
+      && !event.target.closest('input,textarea,select,[contenteditable="true"]')) {
+    event.preventDefault(); audioButton.click();
+  }
+});
 
 function updateAudio() {
-  const enabled = hasAudio && !program.muted;
+  const enabled = hasAudio && !program.muted && program.volume > 0;
   audioButton.disabled = !hasAudio;
   audioButton.setAttribute('aria-pressed', String(enabled));
   audioButton.textContent = enabled ? 'Couper le son' : 'Activer le son';
@@ -29,14 +93,20 @@ function updateAudio() {
 
 audioButton.addEventListener('click', async () => {
   if (!hasAudio) return;
-  wantsAudio = program.muted;
+  wantsAudio = program.muted || program.volume === 0;
+  if (wantsAudio && program.volume === 0) {
+    volume.value = '80'; program.volume = .8; preferences.set('volume', '80');
+  }
   program.muted = !wantsAudio;
+  updateAudio();
   if (wantsAudio) {
     try {
       await program.play();
-    } catch {
-      program.muted = true;
-      wantsAudio = false;
+    } catch (error) {
+      if (error.name === 'NotAllowedError') {
+        program.muted = true;
+        wantsAudio = false;
+      }
     }
   }
   updateAudio();
@@ -46,16 +116,21 @@ function closeProgram() {
   programGeneration++;
   const wasOpen = Boolean(programUrl);
   programUrl = null;
-  programPlayer?.destroy();
+  const previous = programPlayer;
   programPlayer = null;
+  previous?.destroy();
+  probe?.close(); probe = null;
   if (wasOpen) {
     program.removeAttribute('src');
     program.load();
   }
   program.hidden = true;
   hasAudio = false;
+  liveEdge.disabled = true;
   for (const camera of cameras) {
     camera.canvas.hidden = true;
+    camera.element.dataset.phase = '';
+    camera.element.querySelector('.resolution').textContent = '';
     if (wasOpen) {
       camera.element.dataset.live = 'false';
       camera.placeholder.hidden = false;
@@ -69,6 +144,9 @@ function connectProgram(url, audio, realtime) {
   closeProgram();
   for (const camera of cameras) disconnect(camera);
   programUrl = url;
+  connectedAt = performance.now();
+  lastFrameAt = 0; lastMediaTime = -1;
+  liveEdge.disabled = false;
   const generation = programGeneration;
   program.hidden = false;
   program.muted = !wantsAudio;
@@ -87,6 +165,8 @@ function connectProgram(url, audio, realtime) {
     player.on(window.mpegts.Events.ERROR, () => {
       if (programPlayer !== player) return;
       failedRealtime.add(url);
+      if (failedRealtime.size > 8) failedRealtime.delete(failedRealtime.values().next().value);
+      probeAfter = Date.now() + 10_000;
       closeProgram();
       connectProgram(url, audio, null);
     });
@@ -106,11 +186,14 @@ function connectProgram(url, audio, realtime) {
     closeProgram();
     return;
   }
-  program.play().catch(() => {
-    program.muted = true;
-    wantsAudio = false;
-    updateAudio();
-    program.play().catch(() => {});
+  program.play().catch(error => {
+    if (programGeneration !== generation) return;
+    if (error.name === 'NotAllowedError') {
+      program.muted = true;
+      wantsAudio = false;
+      updateAudio();
+      program.play().catch(() => {});
+    }
   });
   const nextFrame = (callback) => {
     if (program.requestVideoFrameCallback) program.requestVideoFrameCallback(callback);
@@ -119,6 +202,9 @@ function connectProgram(url, audio, realtime) {
   const draw = () => {
     if (programGeneration !== generation) return;
     if (program.readyState >= 2 && program.videoWidth > 0) {
+      if (program.currentTime !== lastMediaTime) {
+        lastFrameAt = performance.now(); lastMediaTime = program.currentTime;
+      }
       const width = program.videoWidth / 2;
       const height = program.videoHeight;
       // Both canvases use the same decoded frame and update in the same callback.
@@ -129,6 +215,7 @@ function connectProgram(url, audio, realtime) {
         camera.canvas.hidden = false;
         camera.placeholder.hidden = true;
         camera.element.dataset.live = 'true';
+        camera.element.querySelector('.resolution').textContent = height + 'p';
       }
     }
     nextFrame(draw);
@@ -139,6 +226,7 @@ function connectProgram(url, audio, realtime) {
 program.addEventListener('error', () => {
   if (programUrl) closeProgram();
 });
+program.addEventListener('canplay', () => { if (programUrl && program.paused) program.play().catch(() => {}); });
 
 function disconnect(camera) {
   camera.player?.destroy();
@@ -185,25 +273,62 @@ for (const camera of cameras) {
   camera.video.addEventListener('error', () => disconnect(camera));
 }
 
+function probeRealtime(url, audio, realtime) {
+  if (!realtime || !failedRealtime.has(url) || probe || Date.now() < probeAfter
+      || !window.mpegts?.getFeatureList().mseLivePlayback || document.hidden) return;
+  probeAfter = Date.now() + 15_000;
+  const address = new URL(realtime, location.href);
+  address.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(address);
+  probe = socket;
+  socket.binaryType = 'arraybuffer';
+  const timeout = setTimeout(() => socket.close(), 3000);
+  socket.onmessage = event => {
+    if (programUrl !== url || probe !== socket) return socket.close();
+    if (event.data instanceof ArrayBuffer && new Uint8Array(event.data)[0] === 0x47) {
+      failedRealtime.delete(url);
+      closeProgram(); connectProgram(url, audio, realtime);
+    }
+  };
+  socket.onclose = () => { clearTimeout(timeout); if (probe === socket) probe = null; };
+  socket.onerror = () => socket.close();
+}
+
 async function refresh() {
+  if (refreshing) return;
+  clearTimeout(refreshTimer);
+  refreshing = true;
   try {
-    const response = await fetch('/api/live', {signal: AbortSignal.timeout(7000)});
+    const response = await fetch('/api/live', {signal: AbortSignal.timeout(7000), cache: 'no-store'});
     if (!response.ok) throw new Error('Statut indisponible');
     const feeds = await response.json();
-    if (feeds.sync) connectProgram(feeds.sync, feeds.audio === true, feeds.realtime);
+    if (feeds.sync) {
+      connectProgram(feeds.sync, feeds.audio === true, feeds.realtime);
+      probeRealtime(feeds.sync, feeds.audio === true, feeds.realtime);
+      const stalled = performance.now() - (lastFrameAt || connectedAt);
+      for (const camera of cameras) camera.element.dataset.phase = stalled > 2500 ? 'buffering' : '';
+      if (!document.hidden && stalled > 10_000) closeProgram();
+    }
     else {
       if (programUrl) closeProgram();
       for (const camera of cameras) connect(camera, feeds[camera.view]);
     }
     const live = Boolean(feeds.sync || feeds.pov || feeds.avatar);
-    status.dataset.live = String(live);
-    status.textContent = live ? 'En direct' : 'Hors ligne';
+    const playing = live && (!feeds.sync || (lastFrameAt > 0 && performance.now() - lastFrameAt < 2500));
+    status.dataset.live = String(playing);
+    status.dataset.state = live && !playing ? 'loading' : '';
+    status.textContent = playing ? 'En direct' : live ? 'Connexion au direct…' : 'Hors ligne';
+    hint.textContent = live ? (matchMedia('(pointer: fine)').matches ? 'M : activer ou couper le son. ' : '') + 'Les deux vues partagent la même lecture.'
+      : 'Le live est arrêté. La page se reconnectera automatiquement au prochain partage.';
   } catch {
     status.textContent = 'Reconnexion…';
     status.dataset.live = 'false';
   } finally {
-    setTimeout(refresh, 1000);
+    refreshing = false;
+    refreshTimer = setTimeout(refresh, document.hidden ? 4000 : 1000);
   }
 }
 
+window.addEventListener('online', refresh);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { seekLive(); refresh(); } });
 refresh();

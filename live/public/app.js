@@ -1,4 +1,6 @@
 const status = document.querySelector('#status');
+const audioButton = document.querySelector('#audio-toggle');
+const program = document.querySelector('#program');
 const cameras = Array.from(document.querySelectorAll('[data-camera]'), (element) => ({
   element,
   view: element.dataset.camera,
@@ -6,7 +8,118 @@ const cameras = Array.from(document.querySelectorAll('[data-camera]'), (element)
   placeholder: element.querySelector('.placeholder'),
   url: null,
   player: null,
+  canvas: element.querySelector('canvas'),
+  context: element.querySelector('canvas').getContext('2d', {alpha: false}),
 }));
+
+let programUrl = null;
+let programPlayer = null;
+let programGeneration = 0;
+let hasAudio = false;
+let wantsAudio = false;
+
+function updateAudio() {
+  const enabled = hasAudio && !program.muted;
+  audioButton.disabled = !hasAudio;
+  audioButton.setAttribute('aria-pressed', String(enabled));
+  audioButton.textContent = enabled ? 'Couper le son' : 'Activer le son';
+  audioButton.title = hasAudio ? '' : 'Le flux avec audio est indisponible';
+}
+
+audioButton.addEventListener('click', async () => {
+  if (!hasAudio) return;
+  wantsAudio = program.muted;
+  program.muted = !wantsAudio;
+  if (wantsAudio) {
+    try {
+      await program.play();
+    } catch {
+      program.muted = true;
+      wantsAudio = false;
+    }
+  }
+  updateAudio();
+});
+
+function closeProgram() {
+  programGeneration++;
+  const wasOpen = Boolean(programUrl);
+  programUrl = null;
+  programPlayer?.destroy();
+  programPlayer = null;
+  if (wasOpen) {
+    program.removeAttribute('src');
+    program.load();
+  }
+  program.hidden = true;
+  hasAudio = false;
+  for (const camera of cameras) {
+    camera.canvas.hidden = true;
+    if (wasOpen) {
+      camera.element.dataset.live = 'false';
+      camera.placeholder.hidden = false;
+    }
+  }
+  updateAudio();
+}
+
+function connectProgram(url, audio) {
+  if (programUrl === url) return;
+  closeProgram();
+  for (const camera of cameras) disconnect(camera);
+  programUrl = url;
+  const generation = programGeneration;
+  program.hidden = false;
+  program.muted = !wantsAudio;
+  hasAudio = audio;
+  updateAudio();
+  if (program.canPlayType('application/vnd.apple.mpegurl')) {
+    program.src = url;
+  } else if (window.Hls?.isSupported()) {
+    const player = new window.Hls({liveSyncDuration: 3, liveMaxLatencyDuration: 9});
+    programPlayer = player;
+    player.on(window.Hls.Events.ERROR, (_, detail) => {
+      if (detail.fatal && programPlayer === player) closeProgram();
+    });
+    player.loadSource(url);
+    player.attachMedia(program);
+  } else {
+    closeProgram();
+    return;
+  }
+  program.play().catch(() => {
+    program.muted = true;
+    wantsAudio = false;
+    updateAudio();
+    program.play().catch(() => {});
+  });
+  const nextFrame = (callback) => {
+    if (program.requestVideoFrameCallback) program.requestVideoFrameCallback(callback);
+    else requestAnimationFrame(callback);
+  };
+  const draw = () => {
+    if (programGeneration !== generation) return;
+    if (program.readyState >= 2 && program.videoWidth > 0) {
+      const width = program.videoWidth / 2;
+      const height = program.videoHeight;
+      // Both canvases use the same decoded frame and update in the same callback.
+      for (const [index, camera] of cameras.entries()) {
+        if (camera.canvas.width !== width) camera.canvas.width = width;
+        if (camera.canvas.height !== height) camera.canvas.height = height;
+        camera.context.drawImage(program, index * width, 0, width, height, 0, 0, width, height);
+        camera.canvas.hidden = false;
+        camera.placeholder.hidden = true;
+        camera.element.dataset.live = 'true';
+      }
+    }
+    nextFrame(draw);
+  };
+  nextFrame(draw);
+}
+
+program.addEventListener('error', () => {
+  if (programUrl) closeProgram();
+});
 
 function disconnect(camera) {
   camera.player?.destroy();
@@ -58,8 +171,12 @@ async function refresh() {
     const response = await fetch('/api/live', {signal: AbortSignal.timeout(7000)});
     if (!response.ok) throw new Error('Statut indisponible');
     const feeds = await response.json();
-    for (const camera of cameras) connect(camera, feeds[camera.view]);
-    const live = Boolean(feeds.pov || feeds.avatar);
+    if (feeds.sync) connectProgram(feeds.sync, feeds.audio === true);
+    else {
+      if (programUrl) closeProgram();
+      for (const camera of cameras) connect(camera, feeds[camera.view]);
+    }
+    const live = Boolean(feeds.sync || feeds.pov || feeds.avatar);
     status.dataset.live = String(live);
     status.textContent = live ? 'En direct' : 'Hors ligne';
   } catch {

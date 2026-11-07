@@ -10,7 +10,8 @@
   "description": "A Beat Saber Quest mod for displaying stats on Discord",
   "mbfManifestRequirements": {
     "queryPackages": [
-      "com.discord"
+      "com.discord",
+      "fr.beatsaber.questlive.capture"
     ]
   },
   "dependencies": [

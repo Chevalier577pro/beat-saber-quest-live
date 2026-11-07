@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 
 final class AvcSegments {
-    static final int MAX_BYTES = 1_500_000;
+    static final int MAX_BYTES = 2_500_000;
     private final ByteArrayOutputStream group = new ByteArrayOutputStream();
     private byte[] sps;
     private byte[] pps;
@@ -14,9 +14,11 @@ final class AvcSegments {
 
     static final class Segment {
         final byte[] bytes;
+        final long startUs;
         final long durationUs;
-        Segment(byte[] bytes, long durationUs) {
+        Segment(byte[] bytes, long startUs, long durationUs) {
             this.bytes = bytes;
+            this.startUs = startUs;
             this.durationUs = durationUs;
         }
     }
@@ -49,8 +51,8 @@ final class AvcSegments {
         Segment previous = null;
         if (idr) {
             long duration = timestampUs - startUs;
-            if (collecting && frames > 0 && duration > 0 && duration <= 5_000_000) {
-                previous = new Segment(group.toByteArray(), duration);
+            if (collecting && frames > 0 && duration > 0 && duration <= 2_000_000) {
+                previous = new Segment(group.toByteArray(), startUs, duration);
             }
             group.reset();
             frames = 0;
@@ -59,17 +61,22 @@ final class AvcSegments {
         }
         if (collecting) {
             int size = data.length + (idr && !hasSps ? sps.length : 0) + (idr && !hasPps ? pps.length : 0);
-            if (group.size() + 4 + size > MAX_BYTES || ++frames > 120) {
+            if (group.size() + 8 + size > MAX_BYTES || ++frames > 70 || timestampUs < startUs) {
                 collecting = false;
                 group.reset();
             } else {
-                for (int shift = 24; shift >= 0; shift -= 8) group.write(size >> shift);
+                writeInt(group, (int) (timestampUs - startUs));
+                writeInt(group, size);
                 if (idr && !hasSps) group.write(sps, 0, sps.length);
                 if (idr && !hasPps) group.write(pps, 0, pps.length);
                 group.write(data, 0, data.length);
             }
         }
         return previous;
+    }
+
+    static void writeInt(ByteArrayOutputStream output, int value) {
+        for (int shift = 24; shift >= 0; shift -= 8) output.write(value >> shift);
     }
 
     private static int nalStart(byte[] data, int from) {

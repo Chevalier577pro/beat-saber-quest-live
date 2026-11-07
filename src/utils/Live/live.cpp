@@ -1,4 +1,5 @@
 #include "live.hpp"
+#include "spectator-output.hpp"
 
 #include "config.hpp"
 #include "main.hpp"
@@ -22,11 +23,16 @@
 #include "UnityEngine/PrimitiveType.hpp"
 #include "UnityEngine/Quaternion.hpp"
 #include "UnityEngine/Rendering/GraphicsDeviceType.hpp"
+#include "UnityEngine/RenderTexture.hpp"
+#include "UnityEngine/RenderTextureFormat.hpp"
+#include "UnityEngine/RenderTextureReadWrite.hpp"
 #include "UnityEngine/Renderer.hpp"
 #include "UnityEngine/Shader.hpp"
 #include "UnityEngine/StereoTargetEyeMask.hpp"
 #include "UnityEngine/SystemInfo.hpp"
 #include "UnityEngine/Time.hpp"
+#include "UnityEngine/TextureWrapMode.hpp"
+#include "UnityEngine/FilterMode.hpp"
 #include "UnityEngine/Transform.hpp"
 #include "UnityEngine/XR/XRNode.hpp"
 #include "utils/quest_discord.hpp"
@@ -80,6 +86,7 @@ namespace {
         const Settings settings;
         const std::string id;
         std::atomic<Clock::rep> povLastSeen{};
+        std::atomic<int> streamMode{};
         std::mutex mutex;
         std::condition_variable changed;
         Bytes pending;
@@ -94,6 +101,8 @@ namespace {
             const auto value = povLastSeen.load();
             return value != 0 && Clock::now() - Clock::time_point(Clock::duration(value)) < std::chrono::seconds(10);
         }
+
+        bool LegacyPovActive() const { return streamMode.load() == 1 && PovActive(); }
 
         void Queue(Bytes bytes) {
             std::lock_guard lock(mutex);
@@ -121,10 +130,13 @@ namespace {
                 }
                 if (Clock::now() >= nextCheck) {
                     const auto status = QuestLive::PovStatus(settings.url);
-                    if (status >= 0) povLastSeen = status > 0 ? Clock::now().time_since_epoch().count() : 0;
+                    if (status >= 0) {
+                        streamMode = status;
+                        povLastSeen = status > 0 ? Clock::now().time_since_epoch().count() : 0;
+                    }
                     nextCheck = Clock::now() + std::chrono::seconds(3);
                 }
-                if (!work.empty() && PovActive()) {
+                if (!work.empty() && LegacyPovActive()) {
                     const auto status = QuestLive::Upload(settings.url + "/api/ingest/avatar", settings.key, id, work);
                     if (status != previousStatus) {
                         logger.info("Live spectator upload HTTP {}", status);
@@ -196,6 +208,13 @@ namespace {
     std::shared_ptr<Session> broadcast;
     UnityW<Camera> headCamera;
     UnityW<Camera> spectatorCamera;
+    UnityW<RenderTexture> spectatorTexture;
+    int surfaceOutput = 0;
+    std::string boundSurface;
+    std::string captureSurface;
+    Clock::time_point nextSurfacePoll;
+    Clock::time_point nextRender;
+    int64_t renderedAt = 0;
     std::array<UnityW<VRController>, 2> controllers;
     UnityW<GameObject> body;
     UnityW<GameObject> head;
@@ -268,10 +287,17 @@ namespace {
             headCamera->set_cullingMask(headCamera->get_cullingMask() | (1 << avatarLayer));
         }
         restoreHeadMask = false;
+        if (surfaceOutput) SpectatorOutput::Close(surfaceOutput);
+        surfaceOutput = 0;
+        boundSurface.clear();
+        renderedAt = 0;
+        nextRender = {};
         if (spectatorCamera) {
             if (auto capture = spectatorCamera->GetComponent<Hollywood::CameraCapture*>()) capture->Stop();
             Object::Destroy(spectatorCamera->get_gameObject().ptr());
         }
+        if (spectatorTexture) Object::Destroy(spectatorTexture.ptr());
+        spectatorTexture = nullptr;
         for (auto part : {body, head, hands[0], hands[1], arms[0], arms[1]}) {
             if (part) Object::Destroy(part.ptr());
         }
@@ -326,15 +352,33 @@ namespace {
         camera->ResetWorldToCameraMatrix();
         CopyCameraEffects(object);
 
-        auto capture = object->AddComponent<Hollywood::CameraCapture*>();
-        capture->onOutputUnit = [session, gop = Gop{}](uint8_t* data, size_t size) mutable {
-            try {
-                gop.Push(session, data, size);
-            } catch (const std::exception&) {
-                logger.warn("Live encoder output was dropped");
-            }
-        };
-        capture->Init(640, 360, frameRate, 1'100'000, 66.0f, false);
+        if (!captureSurface.empty()) {
+            spectatorTexture = RenderTexture::New_ctor(SpectatorOutput::width, SpectatorOutput::height, 24,
+                RenderTextureFormat::Default, RenderTextureReadWrite::Default);
+            spectatorTexture->set_wrapMode(TextureWrapMode::Clamp);
+            spectatorTexture->set_filterMode(FilterMode::Bilinear);
+            if (!spectatorTexture->Create()) throw std::runtime_error("Spectator render texture was not created");
+            camera->set_targetTexture(spectatorTexture.ptr());
+            camera->set_aspect(static_cast<float>(SpectatorOutput::width) / SpectatorOutput::height);
+            camera->set_fieldOfView(66.0f);
+            camera->set_pixelRect({0, 0, static_cast<float>(SpectatorOutput::width), static_cast<float>(SpectatorOutput::height)});
+            camera->set_rect({0, 0, 1, 1});
+            const auto texture = reinterpret_cast<uintptr_t>(spectatorTexture->GetNativeTexturePtr().m_value.convert());
+            auto window = QuestLive::AcquireSpectatorSurface(captureSurface);
+            if (!window) throw std::runtime_error("The capture app did not provide a spectator surface");
+            surfaceOutput = SpectatorOutput::Open(window, static_cast<unsigned int>(texture));
+            boundSurface = captureSurface;
+        } else {
+            auto capture = object->AddComponent<Hollywood::CameraCapture*>();
+            capture->onOutputUnit = [session, gop = Gop{}](uint8_t* data, size_t size) mutable {
+                try {
+                    gop.Push(session, data, size);
+                } catch (const std::exception&) {
+                    logger.warn("Live encoder output was dropped");
+                }
+            };
+            capture->Init(640, 360, frameRate, 1'100'000, 66.0f, false);
+        }
         object->SetActive(true);
     }
 
@@ -402,12 +446,18 @@ namespace {
             presenceLive = live;
             QuestDiscord::Refresh();
         }
-        if (!live || !Application::get_isFocused()) {
+        if (session && Clock::now() >= nextSurfacePoll) {
+            captureSurface = QuestLive::SpectatorSession();
+            nextSurfacePoll = Clock::now() + std::chrono::milliseconds(750);
+        }
+        const bool capture = session && (!captureSurface.empty() || session->LegacyPovActive());
+        if (!capture || !Application::get_isFocused()) {
             if (spectatorCamera || headCamera) StopCapture();
             return;
         }
         auto current = Camera::get_main();
-        if (!current || !headCamera || !spectatorCamera || current.ptr() != headCamera.ptr()) {
+        if (!current || !headCamera || !spectatorCamera || current.ptr() != headCamera.ptr()
+            || boundSurface != captureSurface || (surfaceOutput && SpectatorOutput::Failed(surfaceOutput))) {
             StopCapture();
             if (!current || Clock::now() < nextCameraAttempt) return;
             if (SystemInfo::get_graphicsDeviceType() != Rendering::GraphicsDeviceType::OpenGLES3) return;
@@ -415,6 +465,18 @@ namespace {
         }
         auto pose = headCamera->get_transform();
         MoveAvatar(pose.ptr());
+        if (surfaceOutput) {
+            const auto now = Clock::now();
+            const bool render = now >= nextRender;
+            spectatorCamera->set_enabled(render);
+            if (render) {
+                if (renderedAt) SpectatorOutput::Frame(surfaceOutput, renderedAt);
+                renderedAt = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+                constexpr auto interval = std::chrono::nanoseconds(1'000'000'000 / SpectatorOutput::framesPerSecond);
+                nextRender = nextRender + interval;
+                if (nextRender <= now) nextRender = now + interval;
+            }
+        }
     }
 
     MAKE_HOOK_MATCH(LiveControllerUpdate, &VRController::Update, void, VRController* self) {

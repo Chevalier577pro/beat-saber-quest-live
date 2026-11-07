@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { makeSegment, readGop } from './transport.js';
+import { makeProgramSegment, makeSegment, readGop, readProgram } from './transport.js';
 
 const maxBytes = 1_500_000;
 const windowSize = 5;
@@ -50,13 +50,19 @@ export async function liveServer(key) {
     }
     if (req.method === 'GET' && path === '/healthz') return json(res, 200, {ok: true});
     if (req.method === 'GET' && path === '/api/live') {
-      return json(res, 200, Object.fromEntries(views.map((view) => {
+      const feeds = Object.fromEntries(views.map((view) => {
         const feed = cameras.get(view);
         return [view, feed?.segments.length >= 2 ? '/live/' + view + '/' + feed.id + '/index.m3u8' : null];
-      })));
+      }));
+      const combined = cameras.get('sync');
+      if (combined?.segments.length >= 2) {
+        feeds.sync = '/live/sync/' + combined.id + '/index.m3u8';
+        feeds.audio = combined.hasAudio;
+      }
+      return json(res, 200, feeds);
     }
 
-    const ingest = /^\/api\/ingest\/(pov|avatar)$/.exec(path);
+    const ingest = /^\/api\/ingest\/(pov|avatar|sync)$/.exec(path);
     if (ingest && (req.method === 'POST' || req.method === 'DELETE')) {
       const view = ingest[1];
       if (!keyHash || !timingSafeEqual(keyHash, digest(req.headers.authorization ?? ''))) {
@@ -68,32 +74,38 @@ export async function liveServer(key) {
         if (cameras.get(view)?.session === session) cameras.delete(view);
         return send(res, 204, 'text/plain');
       }
+      const combined = view === 'sync';
       const length = Number(req.headers['content-length']);
       if (!Number.isSafeInteger(length) || length < 5) {
         return json(res, 400, {error: 'Segment invalide'});
       }
-      if (length > maxBytes) return json(res, 413, {error: 'Segment trop volumineux'});
+      if (length > (combined ? 3_000_000 : maxBytes)) return json(res, 413, {error: 'Segment trop volumineux'});
       if (uploading.has(view)) return json(res, 409, {error: 'Transfert déjà en cours'});
       uploading.add(view);
       try {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
-        const units = readGop(Buffer.concat(chunks), fps);
-        if (!units) return json(res, 422, {error: 'Vidéo H.264 invalide'});
-        const durationUs = Number(req.headers['x-live-duration-us'] ?? Math.round(units.length * 1e6 / fps));
-        if (!Number.isSafeInteger(durationUs) || durationUs < 10_000 || durationUs > 5_000_000) {
+        const body = Buffer.concat(chunks);
+        const units = combined ? null : readGop(body, fps);
+        const durationUs = Number(req.headers['x-live-duration-us'] ?? Math.round((units?.length ?? 0) * 1e6 / fps));
+        if (!Number.isSafeInteger(durationUs) || durationUs < 10_000 || durationUs > (combined ? 2_000_000 : 5_000_000)) {
           return json(res, 422, {error: 'Durée vidéo invalide'});
         }
+        const hasAudio = combined && req.headers['x-live-audio'] === '1';
+        const program = combined ? readProgram(body, durationUs, hasAudio) : null;
+        if (!units && !program) return json(res, 422, {error: 'Vidéo H.264 invalide'});
         const ticks = Math.round(durationUs * 0.09);
         let feed = cameras.get(view);
-        if (feed?.session !== session) {
+        if (feed?.session !== session || feed.hasAudio !== hasAudio) {
           feed = {
             session, id: session + '-' + nextStream++, firstTick: 0,
-            continuity: new Map(), segments: [], sequence: 0,
+            continuity: new Map(), segments: [], sequence: 0, hasAudio,
           };
           cameras.set(view, feed);
         }
-        const data = makeSegment(units, ticks, feed.firstTick, feed.continuity);
+        const data = combined
+          ? makeProgramSegment(program, feed.firstTick, feed.continuity)
+          : makeSegment(units, ticks, feed.firstTick, feed.continuity);
         feed.segments.push({id: feed.sequence++, duration: ticks / 90_000, data});
         if (feed.segments.length > windowSize + 2) feed.segments.shift();
         feed.firstTick += ticks;
@@ -107,14 +119,14 @@ export async function liveServer(key) {
       return;
     }
 
-    const hls = /^\/live\/(pov|avatar)\/([a-f0-9]{16,32}-\d+)\/(index\.m3u8|\d+\.ts)$/.exec(path);
+    const hls = /^\/live\/(pov|avatar|sync)\/([a-f0-9]{16,32}-\d+)\/(index\.m3u8|\d+\.ts)$/.exec(path);
     if (req.method === 'GET' && hls) {
       const [, view, session, file] = hls;
       const feed = cameras.get(view);
       if (feed?.id === session && file === 'index.m3u8') {
         const segments = feed.segments.slice(-windowSize);
         const lines = [
-          '#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:5',
+          '#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:' + (view === 'sync' ? 2 : 5),
           '#EXT-X-MEDIA-SEQUENCE:' + segments[0].id, '#EXT-X-INDEPENDENT-SEGMENTS',
         ];
         for (const segment of segments) lines.push('#EXTINF:' + segment.duration.toFixed(6) + ',', segment.id + '.ts');

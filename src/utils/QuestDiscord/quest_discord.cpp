@@ -6,6 +6,7 @@
 #include "scotland2/shared/modloader.h"
 
 #include <jni.h>
+#include <android/native_window_jni.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -954,6 +955,39 @@ namespace {
         state.songEnd = state.songStart + state.songLength;
         state.pauseStart = 0;
     }
+}
+
+std::string QuestLive::SpectatorSession() {
+    std::lock_guard lock(g_jniMutex);
+    ScopedJniEnv jni;
+    auto* env = jni.get();
+    if (!env || !LoadBridgeLocked(env)) return {};
+    LocalRef<jclass> cls(env, env->GetObjectClass(g_bridge));
+    if (!RequireJniValue(env, cls.get(), "Resolve spectator bridge class")) return {};
+    auto method = env->GetMethodID(cls.get(), "getSpectatorSession", "()Ljava/lang/String;");
+    if (!RequireJniValue(env, method, "Resolve spectator session method")) return {};
+    LocalRef<jstring> session(env, static_cast<jstring>(env->CallObjectMethod(g_bridge, method)));
+    std::string result;
+    if (!CheckAndClearException(env, "Read the local spectator session") && session) {
+        ReadJString(env, session.get(), "Read spectator session ID", result, true);
+    }
+    return result;
+}
+
+ANativeWindow* QuestLive::AcquireSpectatorSurface(const std::string& session) {
+    std::lock_guard lock(g_jniMutex);
+    ScopedJniEnv jni;
+    auto* env = jni.get();
+    if (!env || !LoadBridgeLocked(env)) return nullptr;
+    LocalRef<jclass> cls(env, env->GetObjectClass(g_bridge));
+    if (!RequireJniValue(env, cls.get(), "Resolve spectator bridge class")) return nullptr;
+    auto method = env->GetMethodID(cls.get(), "getSpectatorSurface", "(Ljava/lang/String;)Landroid/view/Surface;");
+    if (!RequireJniValue(env, method, "Resolve spectator surface method")) return nullptr;
+    LocalRef<jstring> id(env, env->NewStringUTF(session.c_str()));
+    if (!RequireJniValue(env, id.get(), "Create spectator session ID")) return nullptr;
+    LocalRef<jobject> surface(env, env->CallObjectMethod(g_bridge, method, id.get()));
+    if (CheckAndClearException(env, "Open the local spectator surface") || !surface) return nullptr;
+    return ANativeWindow_fromSurface(env, surface.get());
 }
 
 int QuestLive::PovStatus(const std::string& url) {

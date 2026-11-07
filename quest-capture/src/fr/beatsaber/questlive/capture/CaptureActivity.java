@@ -1,9 +1,11 @@
 package fr.beatsaber.questlive.capture;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
@@ -22,6 +24,7 @@ import java.util.regex.Pattern;
 
 public final class CaptureActivity extends Activity {
     private static final int REQUEST_CAPTURE = 10;
+    private static final int REQUEST_GAME_AUDIO = 11;
     private static final Pattern ORIGIN = Pattern.compile("https://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
     private static final Pattern KEY = Pattern.compile("[A-Za-z0-9_+/-]{32,128}={0,2}");
     private EditText url;
@@ -106,6 +109,19 @@ public final class CaptureActivity extends Activity {
             return;
         }
         settings(this).edit().putString("url", origin).putString("key", secret).apply();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_GAME_AUDIO);
+        } else {
+            requestCapture();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == REQUEST_GAME_AUDIO) requestCapture();
+    }
+
+    private void requestCapture() {
         MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
         Intent request = Build.VERSION.SDK_INT >= 34
                 ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())

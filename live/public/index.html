@@ -16,7 +16,10 @@
         <p class="eyebrow">META QUEST · ESPACE SPECTATEUR</p>
         <div class="title">
           <h1>Beat Saber <em>Live</em></h1>
-          <p id="status" class="status" role="status">Vérification du live</p>
+          <div class="live-actions">
+            <p id="status" class="status" role="status">Vérification du live</p>
+            <button id="audio-toggle" type="button" aria-pressed="false" disabled>Activer le son</button>
+          </div>
         </div>
         <p class="intro">Une partie, deux points de vue.</p>
       </header>
@@ -31,6 +34,8 @@
               <p>En attente de la vue casque</p>
             </div>
             <video playsinline muted controls hidden aria-label="Vue casque en direct"></video>
+            <video id="program" class="program" playsinline muted hidden aria-hidden="true"></video>
+            <canvas hidden role="img" aria-label="Vue casque en direct"></canvas>
           </div>
           <div class="caption">
             <span class="number" aria-hidden="true">01</span>
@@ -48,6 +53,7 @@
               <p>En attente de la vue spectateur</p>
             </div>
             <video playsinline muted controls hidden aria-label="Vue spectateur en direct"></video>
+            <canvas hidden role="img" aria-label="Vue spectateur en direct"></canvas>
           </div>
           <div class="caption">
             <span class="number" aria-hidden="true">02</span>

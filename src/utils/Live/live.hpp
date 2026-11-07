@@ -4,6 +4,8 @@
 #include <span>
 #include <string>
 
+struct ANativeWindow;
+
 namespace QuestLive {
     void InstallHooks();
     std::string WatchUrl();
@@ -12,4 +14,6 @@ namespace QuestLive {
     int Upload(const std::string& url, const std::string& key, const std::string& session,
                std::span<const uint8_t> bytes);
     int PovStatus(const std::string& url);
+    std::string SpectatorSession();
+    ANativeWindow* AcquireSpectatorSurface(const std::string& session);
 }

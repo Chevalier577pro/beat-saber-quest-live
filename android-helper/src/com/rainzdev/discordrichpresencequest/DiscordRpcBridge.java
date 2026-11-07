@@ -5,6 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Binder;
+import android.os.Bundle;
+import android.net.Uri;
+import android.view.Surface;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Parcel;
@@ -25,6 +28,26 @@ import java.nio.charset.StandardCharsets;
 import javax.net.ssl.HttpsURLConnection;
 
 public final class DiscordRpcBridge {
+    private static final Uri SPECTATOR = Uri.parse("content://fr.beatsaber.questlive.capture.spectator");
+
+    public String getSpectatorSession() {
+        try {
+            Bundle result = context.getContentResolver().call(SPECTATOR, "state", null, null);
+            return result != null ? result.getString("session", "") : "";
+        } catch (IllegalArgumentException | SecurityException ignored) {
+            return "";
+        }
+    }
+
+    public Surface getSpectatorSurface(String session) {
+        try {
+            Bundle result = context.getContentResolver().call(SPECTATOR, "surface", session, null);
+            return result != null ? result.getParcelable("surface") : null;
+        } catch (IllegalArgumentException | SecurityException ignored) {
+            return null;
+        }
+    }
+
     public static int livePovStatus(String origin) {
         HttpsURLConnection connection = null;
         try {
@@ -40,6 +63,7 @@ public final class DiscordRpcBridge {
                     int read = response.read(json, used, json.length - used);
                     if (read < 0) {
                         JSONObject status = new JSONObject(new String(json, 0, used, StandardCharsets.UTF_8));
+                        if (status.opt("sync") instanceof String) return 2;
                         return status.opt("pov") instanceof String ? 1 : 0;
                     }
                     used += read;

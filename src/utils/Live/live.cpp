@@ -1,6 +1,6 @@
 #include "live.hpp"
 #include "spectator-output.hpp"
-#include "human-avatar.hpp"
+#include "game-avatar.hpp"
 #include "vivify-support.hpp"
 
 #include "config.hpp"
@@ -253,7 +253,6 @@ namespace {
     int64_t renderedAt = 0;
     std::array<UnityW<VRController>, 2> controllers;
     UnityW<Transform> playerOrigin;
-    UnityW<Material> avatarMaterial;
     UnityW<Behaviour> vivifyApplier;
     UnityW<Behaviour> singleViewShaders;
     constexpr int avatarLayer = 30;
@@ -283,9 +282,7 @@ namespace {
         }
         if (spectatorTexture) Object::Destroy(spectatorTexture.ptr());
         spectatorTexture = nullptr;
-        HumanAvatar::Stop();
-        if (avatarMaterial) Object::Destroy(avatarMaterial.ptr());
-        avatarMaterial = nullptr;
+        GameAvatar::Pause();
         spectatorCamera = headCamera = nullptr;
         playerOrigin = nullptr;
         vivifyApplier = singleViewShaders = nullptr;
@@ -409,14 +406,7 @@ namespace {
         const int avatarBit = 1 << avatarLayer;
         restoreHeadMask = (mask & avatarBit) != 0;
         headCamera->set_cullingMask(mask & ~avatarBit);
-        if (auto shader = Shader::Find("Hidden/Internal-Colored")) {
-            avatarMaterial = Material::New_ctor(shader);
-            avatarMaterial->set_renderQueue(2000);
-            avatarMaterial->SetInt("_Cull", 2);
-        } else {
-            logger.warn("Quest Live could not load the avatar's unlit shader");
-        }
-        if (avatarMaterial) HumanAvatar::Start(headPose.ptr(), playerOrigin ? playerOrigin.ptr() : nullptr, avatarMaterial.ptr(), avatarLayer);
+        GameAvatar::Start(headPose.ptr(), avatarLayer);
         const int spectatorMask = (mask | avatarBit | (1 << thirdPersonLayer)) & ~(1 << firstPersonLayer);
         CreateCamera(session, spectatorPosition, Quaternion::LookRotation(Subtract(focus, spectatorPosition)), spectatorMask);
         logger.info("Quest Live spectator capture started");
@@ -425,6 +415,7 @@ namespace {
     std::shared_ptr<Session> CurrentSession() {
         auto session = std::atomic_load(&broadcast);
         if (!Enabled()) {
+            GameAvatar::Release();
             if (session) {
                 session->Stop();
                 std::atomic_store(&broadcast, std::shared_ptr<Session>{});
@@ -487,7 +478,7 @@ namespace {
             if (Subtract(hand->get_position(), pose->get_position()).get_sqrMagnitude() > 1.6f) return nullptr;
             return hand.ptr();
         };
-        HumanAvatar::Update(pose.ptr(), playerOrigin ? playerOrigin.ptr() : nullptr,
+        GameAvatar::Update(pose.ptr(), playerOrigin ? playerOrigin.ptr() : nullptr,
             trackedHand(0), trackedHand(1));
         spectatorCamera->set_cullingMask((headCamera->get_cullingMask() | (1 << avatarLayer) | (1 << thirdPersonLayer)) & ~(1 << firstPersonLayer));
         spectatorCamera->set_farClipPlane(headCamera->get_farClipPlane());

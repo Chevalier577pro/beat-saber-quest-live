@@ -3,9 +3,9 @@
 La préversion cible **Beat Saber 1.40.8** et **Quest 3**. Le site affiche deux vues côte à côte sur ordinateur et l’une sous l’autre sur téléphone.
 
 - **Vue casque**. L’APK Beat Saber Live reçoit l’image du partage d’écran de Meta Quest et la recadre au centre en 16:9. Elle reste active pendant les changements de chanson et dans les menus tant que le partage est autorisé.
-- **Vue spectateur**. Le QMOD ajoute une caméra dans Beat Saber et utilise le personnage humain **Casual Hoodie de Quaternius**, téléchargé dans son pack Ultimate Modular Men sous licence CC0. Le vrai maillage et ses 62 os remplacent les primitives de la préversion. La tête suit le casque et les bras suivent les manettes avec une estimation des coudes. Le bas du corps est estimé sans capteurs corporels. Voir `assets/avatar/README.md` pour la source, la licence et la conversion du modèle.
+- **Vue spectateur**. Depuis **0.3.6-live.9**, le QMOD utilise directement ton avatar Beat Saber enregistré, comme Replay : mêmes éléments de tête, vêtements, couleurs et modèles de mains. La pose est calculée par le contrôleur BeatAvatarSDK du jeu à partir du casque et des manettes. Cet avatar comporte une tête, un buste et des mains flottantes, sans jambes ; les mains reprennent les formes du jeu. Ce choix remplace le modèle humain Quaternius des versions précédentes.
 
-Une manette absente ou sans pose valide laisse son bras dans une position estimée au repos. Les poses anormalement éloignées du casque sont écartées pour éviter un bras étiré à travers la scène.
+Une manette absente ou sans pose valide laisse sa main dans une position de repos estimée. Les poses trop éloignées du casque sont écartées. Une copie inactive de l’avatar est conservée entre les menus et les chansons, et son apparence est actualisée quand le profil change. Le modèle provient du jeu installé : aucun fichier VRM ni plugin PC n’est nécessaire. Référence du comportement : [Replay 0.5.2](https://github.com/Metalit/Replay/blob/master/src/CustomTypes/CameraRig.cpp).
 
 À partir du QMOD **0.3.6-live.5** et de l’APK **0.2.0**, le casque assemble les vues dans un seul flux H.264 de 2560 × 720 à 30 images/s, soit 1280 × 720 par vue, avec un débit vidéo visé de 7 Mbit/s. Il faut une connexion montante suffisante. Render remuxe les données sans réencoder la vidéo.
 
@@ -53,7 +53,7 @@ La présence Discord est réémise au réveil du casque et toutes les dix second
 
 ## Installer et lancer le partage
 
-1. Mettre à jour **les deux composants** : QMOD 0.3.6-live.8 via ModsBeforeFriday et APK Beat Saber Live 0.4.0. Le QMOD utilise Hollywood 1.2.2 et installe automatiquement le modèle humain. Pour une installation de l’APK par ADB sur un jeu déjà patché, utiliser `adb install -r --force-queryable BeatSaberLive-Capture-0.4.0.apk` : Beat Saber pourra ainsi trouver la surface spectateur sans être repatché. Un nouveau patch MBF applique aussi la déclaration `queryPackages` incluse dans le QMOD.
+1. Mettre à jour **les deux composants** : QMOD 0.3.6-live.9 via ModsBeforeFriday et APK Beat Saber Live 0.4.0. Le QMOD utilise Hollywood 1.2.2 et installe automatiquement le modèle humain. Pour une installation de l’APK par ADB sur un jeu déjà patché, utiliser `adb install -r --force-queryable BeatSaberLive-Capture-0.4.0.apk` : Beat Saber pourra ainsi trouver la surface spectateur sans être repatché. Un nouveau patch MBF applique aussi la déclaration `queryPackages` incluse dans le QMOD.
 2. Ouvrir Beat Saber Live dans **Sources inconnues**. Renseigner l’adresse du site et la valeur de `LIVE_PUBLISH_KEY` dans Render. La clé est enregistrée dans l’application et les champs se replient ensuite dans Paramètres de diffusion. Choisir le débit et le son du jeu avant de démarrer.
 3. Appuyer sur **Partager l’écran et ouvrir Beat Saber**, autoriser l’accès audio demandé par Android puis le partage d’écran dans le casque. Android présente l’autorisation audio comme un accès au microphone, mais le code capture uniquement la sortie du jeu via AudioPlaybackCapture. Pour arrêter, rouvrir Beat Saber Live et appuyer sur **Arrêter le partage**.
 4. Dans **Mod Settings → Discord Rich Presence**, activer **Quest Discord App** et **Stream spectator camera**. Le QMOD lit les mêmes informations depuis `live.json` dans le dossier du mod.
@@ -116,3 +116,9 @@ Pour tester le lecteur dans Chromium : se placer dans le dossier live, exécuter
 Les essais automatiques de la nouvelle interface couvrent six largeurs d’écran, la correspondance des champs Discord, le nettoyage des données au retour au menu, le volume et les vues mémorisés, le plein écran, le mode cinéma, la lecture commune des deux panneaux et la reconnexion après coupure du transport rapide. Un essai du transport de dix minutes avec huit spectateurs et 249 reconnexions s’est terminé sans erreur d’envoi ; mémoire résidente maximale observée localement : 219 Mio. Cela ne remplace pas la validation de la nouvelle version sur le Quest réveillé.
 
 Le favicon et l’aperçu de partage reprennent l’identité rouge/cyan. La carte statique de partage est générée depuis du HTML/CSS avec `npm --prefix live run generate:social` (Chromium requis) ; elle n’affiche pas de faux statut en direct ou de statistiques.
+
+## Avatar Replay — live.9
+
+L’archive utilisateur NalulunaAvatarsLite 0.2.24 contient un plugin PC et AliciaSolid.vrm. Après clarification, le choix retenu est l’avatar Beat Saber utilisé par Replay. Les fichiers de cette archive ne sont pas embarqués dans le QMOD. Les anciens actifs Quaternius restent archivés dans le dépôt pour reproduire live.6–live.8, mais la version live.9 ne les copie plus sur le casque.
+
+La compilation ARM64 et l’installation du QMOD ont été vérifiées sur le Quest 3. Le 7 novembre, le live montre l’avatar Beat Saber dans le menu, dans une chanson puis après le retour au menu. Le journal confirme son chargement par BeatAvatarSDK ; les vues et le son restent actifs. Les couleurs, vêtements et mains proviennent du profil du jeu. Le suivi des jambes ou des doigts indépendants ne fait pas partie de cet avatar, comme dans Replay.

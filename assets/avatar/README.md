@@ -1,4 +1,8 @@
-# Live avatar
+# Archived live avatar (live.6–live.8)
+
+Since **live.9**, the live uses the player’s built-in Beat Saber avatar through
+BeatAvatarSDK, as Replay does. This historical model and converter are retained
+for reproducing older releases; they are no longer loaded or shipped by the QMOD.
 
 `Casual_Hoodie.gltf` is the downloaded **Casual Hoodie** human character by
 **Quaternius**, from Ultimate Modular Men (February 2022), licensed **CC0 1.0**.

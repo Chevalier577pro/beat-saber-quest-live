@@ -19,9 +19,13 @@ La diffusion est publique tant que le partage est actif. Le secours HLS peut ajo
 
 ## Effets des mods et présence Discord
 
-La caméra suit désormais le repère du joueur, ce qui lui permet de suivre les déplacements du joueur animés par Noodle. Elle actualise le masque des objets visibles, la profondeur et le fondu de la caméra du jeu. Quand Vivify expose ses composants, la caméra reçoit son `CameraApplier` et son contrôleur de mots-clés ; les versions plus récentes fournissant `SingleViewCameraShaders` sont également prises en charge. Cela rétablit des passes d’effets que la simple copie des réglages de caméra ne reproduisait pas.
+La caméra suit désormais le repère du joueur, ce qui lui permet de suivre les déplacements du joueur animés par Noodle. Elle actualise le masque des objets visibles, la profondeur et le fondu de la caméra du jeu. Quand Vivify expose ses composants, la caméra reçoit son `CameraApplier` et son contrôleur de mots-clés.
 
-Cette intégration ne garantit pas toutes les cartes et tous les mods : les shaders de géométrie compilés uniquement pour le rendu multiview nécessitent aussi une variante monoculaire fournie par le mod de la carte. Il faut vérifier les cartes Vivify/Noodle concernées dans le casque, en conservant le rendu normal du joueur.
+Pour les décors Vivify convertis, utiliser **Vivify 0.15.3 complet** : cette version fournit `SingleViewCameraShaders` et des variantes monoculaires du décor tout en conservant le rendu multiview du casque. Le QMOD prépare les marqueurs de caméra secondaire de Vivify pour les bundles Windows des chansons installées. Le format de clé du cache est celui de Vivify 0.15.3 ; son code MIT est crédité dans `src/utils/Live/vivify-support.cpp` et sa licence est conservée dans `assets/licenses/Vivify-MIT.txt`. La préparation se fait hors du fil Unity, pendant le partage, puis vérifie les nouveaux téléchargements toutes les trente secondes.
+
+Il faut laisser Vivify préparer les ressources de la carte avant de lancer la première lecture. Le QMOD laisse les shaders normaux au casque et active les variantes monoculaires uniquement pendant le rendu de la caméra spectateur.
+
+Cette intégration ne garantit pas toutes les cartes et tous les mods : les shaders non pris en charge par le port Quest restent dépendants de leurs mods. Il faut vérifier les cartes Vivify/Noodle concernées dans le casque, en conservant le rendu normal du joueur. Le précédent Vivify 0.14.29 peut être conservé pour retour arrière, mais ne fournit pas cette intégration des shaders de décor pour caméra secondaire.
 
 La présence Discord est réémise au réveil du casque et toutes les dix secondes lorsque Beat Saber est au premier plan, y compris dans les menus. Le pont conserve l’activité à restaurer tout en l’effaçant pendant la veille. Un compte Discord connecté dans l’application du Quest reste nécessaire.
 
@@ -70,3 +74,11 @@ adb shell tail -n 60 /sdcard/ModData/com.beatgames.beatsaber/logs2/DiscordRichPr
 Pour compiler l’APK sous Windows avec le SDK Android 36, exécuter `./quest-capture/build.ps1`. Pour le QMOD, suivre la section **Building** du README.
 
 Pour vérifier le serveur et le remuxage audio/vidéo avec FFmpeg : `npm --prefix live test`. Définir `FFMPEG` avec le chemin de l’exécutable s’il n’est pas dans le PATH. Le test est ignoré si FFmpeg est absent ; lorsqu’il s’exécute, il génère trois secondes de vidéo à deux vues et d’audio, les envoie au serveur local puis contrôle le décodage et les horodatages du flux HLS.
+
+## Vérifications du 7 novembre 2026
+
+Sur le Quest 3 avec Beat Saber 1.40.8, le modèle humain, le son du jeu et le décor de **I Got No Time (SwervyMan)** ont été observés dans le direct. Après installation et redémarrage de Vivify 0.15.3, la caméra spectateur affiche le sol et les murs qui manquaient avec Vivify 0.14.29. Le support de jeu à une seule manette évite l’étirement d’un bras jusqu’à une pose inaccessible.
+
+Le navigateur a utilisé le transport MPEG-TS continu en 2560 × 720 avec audio actif et sans erreur JavaScript. Les quatre mesures du tampon de lecture étaient comprises entre 0,21 et 0,53 seconde ; ce chiffre n’est pas une mesure de latence totale du casque à l’écran. Les journaux montrent des groupes de 230–270 ms, des transferts réussis et des écarts d’appariement inférieurs à 33,3 ms. Discord a confirmé les activités envoyées avec le bouton Voir le live, dans le menu et dans le jeu.
+
+La compatibilité de toutes les cartes n’est pas validée. Une carte utilisant seulement un bundle Android et des effets précompilés pour le multiview, comme la version d’Interlope essayée, peut encore produire une image spectateur incorrecte : les variantes PC convertibles utilisées par le correctif ne sont pas nécessairement disponibles dans ces bundles natifs.

@@ -1,6 +1,7 @@
 #include "live.hpp"
 #include "spectator-output.hpp"
 #include "human-avatar.hpp"
+#include "vivify-support.hpp"
 
 #include "config.hpp"
 #include "main.hpp"
@@ -124,6 +125,7 @@ namespace {
         void Run() {
             int previousStatus = 0;
             auto nextCheck = Clock::now();
+            auto nextShaderCheck = Clock::now();
             while (true) {
                 Bytes work;
                 {
@@ -139,6 +141,14 @@ namespace {
                         povLastSeen = status > 0 ? Clock::now().time_since_epoch().count() : 0;
                     }
                     nextCheck = Clock::now() + std::chrono::seconds(3);
+                }
+                if (PovActive() && Clock::now() >= nextShaderCheck) {
+                    try {
+                        VivifySupport::PrepareSingleViewMaps();
+                    } catch (const std::exception& error) {
+                        logger.warn("Quest Live could not prepare Vivify camera shaders: {}", error.what());
+                    }
+                    nextShaderCheck = Clock::now() + std::chrono::seconds(30);
                 }
                 if (!work.empty() && LegacyPovActive()) {
                     const auto status = QuestLive::Upload(settings.url + "/api/ingest/avatar", settings.key, id, work);
@@ -233,7 +243,6 @@ namespace {
     Clock::time_point nextStartAttempt;
     Clock::time_point nextCameraAttempt;
     bool presenceLive = false;
-
     Vector3 Add(Vector3 a, Vector3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
     Vector3 Subtract(Vector3 a, Vector3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 
@@ -493,6 +502,8 @@ namespace {
             StopCapture();
         }
     }
+
+
 }
 
 void QuestLive::InstallHooks() {

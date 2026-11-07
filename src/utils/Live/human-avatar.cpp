@@ -87,6 +87,7 @@ namespace {
         const float stretch=std::clamp(distance/(first+second)*1.001f,1.f,1.4f);
         first*=stretch; second*=stretch;
         const float reach=std::clamp(distance,.02f,first+second-.001f);
+        const auto reachableTarget=Add(shoulder,Mul(direction,reach));
         const float along=(first*first-second*second+reach*reach)/(2*reach);
         const auto pole=Rotate(bodyRotation,Vector3{side==0?-.45f:.45f,-.8f,-.25f});
         auto perpendicular=Sub(pole,Mul(direction,Dot(pole,direction)));
@@ -96,12 +97,12 @@ namespace {
         const auto upperRest=Rotate(bodyRotation,Sub(lower.worldPosition,upper.worldPosition));
         const auto lowerRest=Rotate(bodyRotation,Sub(wrist.worldPosition,lower.worldPosition));
         const auto upperRotation=Rotate(Quaternion::FromToRotation(upperRest,Sub(elbow,shoulder)),Rotate(bodyRotation,upper.worldRotation));
-        const auto lowerRotation=Rotate(Quaternion::FromToRotation(lowerRest,Sub(target,elbow)),Rotate(bodyRotation,lower.worldRotation));
+        const auto lowerRotation=Rotate(Quaternion::FromToRotation(lowerRest,Sub(reachableTarget,elbow)),Rotate(bodyRotation,lower.worldRotation));
         upper.transform->SetPositionAndRotation(shoulder,upperRotation);
         lower.transform->SetPositionAndRotation(elbow,lowerRotation);
         const auto handRotation=controller ? Rotate(controller->get_rotation(),wrist.worldRotation)
-            : Rotate(Quaternion::FromToRotation(lowerRest,Sub(target,elbow)),Rotate(bodyRotation,wrist.worldRotation));
-        wrist.transform->SetPositionAndRotation(target,handRotation);
+            : Rotate(Quaternion::FromToRotation(lowerRest,Sub(reachableTarget,elbow)),Rotate(bodyRotation,wrist.worldRotation));
+        wrist.transform->SetPositionAndRotation(reachableTarget,handRotation);
     }
 }
 

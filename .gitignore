@@ -22,6 +22,13 @@ __pycache__/
 *.pyc
 *.log
 *.html
+!live/public/*.html
+
+# Local streaming configuration and credentials
+live.json
+.env
+.env.*
+!.env.example
 
 # Local AI-assisted review and planning notes. These files document temporary
 # analysis rather than the source needed to build or maintain the mod.

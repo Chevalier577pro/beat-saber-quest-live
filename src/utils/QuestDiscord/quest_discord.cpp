@@ -923,6 +923,36 @@ namespace {
         }
     }
 
+    nlohmann::json BuildPublicSnapshot(const nlohmann::json& activity) {
+        static uint64_t sequence = 0;
+        nlohmann::json publicActivity = {{"name", "Beat Saber"}};
+        for (const auto* key : {"details", "state", "timestamps", "assets"}) {
+            if (activity.contains(key)) publicActivity[key] = activity[key];
+        }
+        if (activity.contains("party") && activity["party"].contains("size")) {
+            publicActivity["party"] = {{"size", activity["party"]["size"]}};
+        }
+        nlohmann::json song = nlohmann::json::object();
+        if (activity.contains("details")) {
+            if (getConfig().QuestShowSongTitle.GetValue()) song["title"] = JsonString(g_state.song, "title");
+            if (getConfig().QuestShowSongAuthor.GetValue()) song["author"] = JsonString(g_state.song, "author");
+            if (getConfig().QuestShowMappers.GetValue() && g_state.song.contains("mappers")) song["mappers"] = g_state.song["mappers"];
+        }
+        const bool songPhase = g_state.phase == "Playing" || g_state.phase == "MultiplayerPlaying" ||
+            g_state.phase == "Spectating" || g_state.phase == "Paused" || g_state.phase == "Cleared" || g_state.phase == "Failed";
+        if (songPhase && getConfig().QuestShowDifficulty.GetValue()) song["difficulty"] = JsonString(g_state.song, "difficulty");
+        nlohmann::json metrics = nlohmann::json::object();
+        if (g_state.phase == "Playing") {
+            if (getConfig().QuestShowScore.GetValue()) metrics["score"] = JsonInt(g_state.stats, "score");
+            if (getConfig().QuestShowCombo.GetValue()) metrics["combo"] = JsonInt(g_state.stats, "combo");
+            if (getConfig().QuestShowMisses.GetValue()) metrics["notesMissed"] = JsonInt(g_state.stats, "notesMissed");
+            if (getConfig().QuestShowBadCuts.GetValue()) metrics["notesBadCut"] = JsonInt(g_state.stats, "notesBadCut");
+            if (getConfig().QuestShowBombs.GetValue()) metrics["bombsHit"] = JsonInt(g_state.stats, "bombsHit");
+        }
+        return {{"schema", 1}, {"sequence", sequence++}, {"phase", getConfig().QuestShowStatus.GetValue() ? g_state.phase : "Hidden"},
+            {"activity", std::move(publicActivity)}, {"song", std::move(song)}, {"metrics", std::move(metrics)}};
+    }
+
     void SendCurrentLocked() {
         nlohmann::json frame = {
             {"cmd", "SET_ACTIVITY"},
@@ -935,6 +965,9 @@ namespace {
         // Enqueue while holding only the short-lived state lock; the dispatcher
         // performs JNI and Binder work after this gameplay callback returns.
         try {
+            if (getConfig().BroadcastLive.GetValue()) {
+                QuestLive::UpdateActivity(BuildPublicSnapshot(frame["args"]["activity"]).dump());
+            }
             GetFrameDispatcher().Enqueue(std::move(frame));
             logger.debug("Quest Discord activity queued: {}", g_state.phase);
         } catch (const std::exception& error) {

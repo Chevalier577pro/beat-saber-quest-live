@@ -1,88 +1,439 @@
 <!doctype html>
 <html lang="fr">
   <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#0b0e17">
-    <meta name="description" content="Une partie de Beat Saber sur Quest, deux points de vue en direct.">
-    <title>Beat Saber Live</title>
-    <link rel="stylesheet" href="/app.css">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a0d12" />
+    <meta
+      name="description"
+      content="Entre dans la partie. Le live Beat Saber sur Quest, en vue casque et en vue spectateur, avec l’activité de la session."
+    />
+    <title>Beat Saber Live — Deux perspectives. Un même rythme.</title>
+    <link
+      rel="preload"
+      href="/fonts/barlow-condensed-semibold.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="/app.css" />
     <script defer src="/hls.js"></script>
     <script defer src="/mpegts.js"></script>
     <script defer src="/app.js"></script>
+    <script defer src="/activity-ui.js"></script>
   </head>
   <body>
+    <svg
+      class="svg-library"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <defs>
+        <symbol id="i-expand" viewBox="0 0 24 24">
+          <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />
+        </symbol>
+        <symbol id="i-share" viewBox="0 0 24 24">
+          <path d="M12 15V3m-4 4 4-4 4 4M5 12v8h14v-8" />
+        </symbol>
+        <symbol id="i-play" viewBox="0 0 24 24">
+          <path d="m9 5 11 7-11 7z" />
+        </symbol>
+        <symbol id="i-headset" viewBox="0 0 48 48">
+          <rect x="5" y="13" width="38" height="23" rx="8" />
+          <path d="M14 24h7m6 0h7M19 31h10M13 13l3-5h16l3 5" />
+        </symbol>
+        <symbol id="i-avatar" viewBox="0 0 48 48">
+          <circle cx="24" cy="16" r="6" />
+          <path
+            d="M12 39v-6a6 6 0 0 1 6-6h12a6 6 0 0 1 6 6v6M5 14V7h7m24 0h7v7M5 34v7h7m24 0h7v-7"
+          />
+        </symbol>
+        <symbol id="i-note" viewBox="0 0 24 24">
+          <path d="M9 18V5l11-2v13M9 8l11-2" />
+          <ellipse cx="6" cy="18" rx="3" ry="2.5" />
+          <ellipse cx="17" cy="16" rx="3" ry="2.5" />
+        </symbol>
+        <symbol id="i-chat" viewBox="0 0 24 24">
+          <path d="M4 4h16v12H9l-5 4zM8 9h1m3 0h1m3 0h1" />
+        </symbol>
+        <symbol id="i-focus" viewBox="0 0 24 24">
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="M3 9h18M3 15h18" />
+        </symbol>
+      </defs>
+    </svg>
+    <a class="skip-link" href="#live-room">Aller au live</a>
     <main>
-      <header>
-        <p class="eyebrow">META QUEST · ESPACE SPECTATEUR</p>
-        <div class="title">
-          <h1>Beat Saber <em>Live</em></h1>
-          <div class="live-actions">
-            <p id="status" class="status" role="status">Vérification du live</p>
-            <button id="audio-toggle" type="button" aria-pressed="false" disabled>Activer le son</button>
-            <label class="volume-control" for="volume">Volume <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume du direct"></label>
-          </div>
+      <nav class="topbar" aria-label="Navigation principale">
+        <a class="brand" href="/" aria-label="Beat Saber Live, accueil"
+          ><span class="brand-mark" aria-hidden="true"><i></i><i></i></span
+          ><span
+            >BEAT SABER<span class="brand-live"
+              >LIVE<span class="tiny-cross">＋</span></span
+            ></span
+          ></a
+        >
+        <div class="topbar-right">
+          <span class="platform-label">META QUEST 3</span>
+          <p id="status" class="status" role="status">Connexion…</p>
+          <button id="copy-link" class="share-button" type="button">
+            <svg class="icon"><use href="#i-share" /></svg
+            ><span>Partager le live</span>
+          </button>
         </div>
-        <p class="intro">Une partie, deux points de vue.</p>
+      </nav>
+
+      <header class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span class="line"></span>DEUX PERSPECTIVES. UN MÊME RYTHME.
+          </p>
+          <h1>
+            ENTRE DANS<br /><span
+              >LA PARTIE<span class="title-dot">.</span></span
+            >
+          </h1>
+          <p class="hero-description">
+            Le casque pour l’immersion.<br />Le spectateur pour le mouvement.
+          </p>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="orbit orbit-one"></div>
+          <div class="orbit orbit-two"></div>
+          <div class="art-grid"></div>
+          <div class="saber saber-red"></div>
+          <div class="saber saber-blue"></div>
+          <div class="art-coordinate">01 — POV<br />02 — SPECTATEUR</div>
+          <span class="art-word">FEEL<br />THE BEAT</span>
+        </div>
+        <div class="hero-current">
+          <span class="micro-label">DANS LE CASQUE</span
+          ><span id="hero-phase" class="phase-label">Session en attente</span
+          ><span id="hero-song" class="hero-song"
+            >La prochaine partie commence ici.</span
+          ><span class="hero-current-line" aria-hidden="true"></span>
+        </div>
       </header>
-      <div class="viewer-controls">
-        <div class="view-switcher" role="group" aria-label="Vues affichées">
-          <button type="button" data-layout="both" aria-pressed="true">Deux vues</button>
-          <button type="button" data-layout="pov" aria-pressed="false">Casque</button>
-          <button type="button" data-layout="avatar" aria-pressed="false">Spectateur</button>
+
+      <section id="live-room" class="live-room" aria-labelledby="live-heading">
+        <div class="section-heading">
+          <div>
+            <span class="section-index">01 /</span>
+            <h2 id="live-heading">LE LIVE</h2>
+            <span class="section-note">À TOI DE CHOISIR L’ANGLE.</span>
+          </div>
+          <span class="paired-label"><span></span>LECTURE COMMUNE</span>
         </div>
-        <div class="viewer-tools">
-          <button id="live-edge" type="button" disabled>Revenir au direct</button>
-          <button id="copy-link" type="button">Copier le lien</button>
-          <button id="exit-fullscreen" type="button" hidden>Quitter le plein écran</button>
+        <div class="viewer-controls">
+          <div class="view-switcher" role="group" aria-label="Vues affichées">
+            <button type="button" data-layout="both" aria-pressed="true">
+              <span class="view-icon dual" aria-hidden="true"></span>Deux vues</button
+            ><button type="button" data-layout="pov" aria-pressed="false">
+              Casque</button
+            ><button type="button" data-layout="avatar" aria-pressed="false">
+              Spectateur
+            </button>
+          </div>
+          <div class="audio-controls">
+            <button
+              id="audio-toggle"
+              type="button"
+              aria-pressed="false"
+              disabled
+            >
+              Activer le son</button
+            ><label class="volume-control" for="volume"
+              ><span class="sr-only">Volume</span
+              ><input
+                id="volume"
+                type="range"
+                min="0"
+                max="100"
+                value="80"
+                aria-label="Volume du direct"
+            /></label>
+          </div>
+          <div class="viewer-tools">
+            <button
+              id="live-edge"
+              class="tool-button"
+              type="button"
+              disabled
+              title="Revenir aux images les plus récentes"
+            >
+              <svg class="icon"><use href="#i-play" /></svg
+              ><span>Au direct</span></button
+            ><button
+              id="cinema"
+              class="tool-button"
+              type="button"
+              aria-pressed="false"
+              title="Mode cinéma (T)"
+            >
+              <svg class="icon"><use href="#i-focus" /></svg
+              ><span>Cinéma</span></button
+            ><button
+              id="exit-fullscreen"
+              class="tool-button"
+              type="button"
+              hidden
+            >
+              Quitter le plein écran
+            </button>
+          </div>
         </div>
-      </div>
-      <video id="program" class="program" playsinline muted hidden aria-hidden="true" tabindex="-1"></video>
-      <div class="views">
-        <section class="camera pov" data-camera="pov" aria-labelledby="pov-title">
-          <div class="screen">
-            <div class="placeholder">
-              <svg aria-hidden="true" viewBox="0 0 48 48" fill="none">
-                <rect x="5" y="10" width="38" height="26" rx="8"/>
-                <path d="M13 23h9m4 0h9M20 29h8"/>
-              </svg>
-              <p>En attente de la vue casque</p>
+        <video
+          id="program"
+          class="program"
+          playsinline
+          muted
+          hidden
+          aria-hidden="true"
+          tabindex="-1"
+        ></video>
+        <div class="views">
+          <section
+            class="camera pov"
+            data-camera="pov"
+            aria-labelledby="pov-title"
+          >
+            <div class="caption">
+              <span class="number">01</span>
+              <div>
+                <h3 id="pov-title">Vue casque</h3>
+                <p>À LA PREMIÈRE PERSONNE</p>
+              </div>
+              <span class="resolution"></span
+              ><button
+                class="fullscreen"
+                type="button"
+                aria-label="Agrandir la vue casque"
+                title="Agrandir la vue casque"
+              >
+                <svg class="icon"><use href="#i-expand" /></svg>
+              </button>
             </div>
-            <video playsinline muted controls hidden aria-label="Vue casque en direct"></video>
-            <canvas hidden role="img" aria-label="Vue casque en direct"></canvas>
-            <span class="buffering" aria-hidden="true">Reconnexion…</span>
-          </div>
-          <div class="caption">
-            <span class="number" aria-hidden="true">01</span>
-            <div><h2 id="pov-title">Vue casque</h2><p>Première personne · POV</p></div>
-            <span class="resolution" aria-label="Résolution de la vue casque"></span>
-            <button class="fullscreen" type="button" aria-label="Agrandir la vue casque" title="Agrandir la vue casque"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
-            <span class="indicator" aria-hidden="true"></span>
-          </div>
-        </section>
-        <section class="camera avatar" data-camera="avatar" aria-labelledby="avatar-title">
-          <div class="screen">
-            <div class="placeholder">
-              <svg aria-hidden="true" viewBox="0 0 48 48" fill="none">
-                <circle cx="24" cy="16" r="6"/>
-                <path d="M12 38v-5a6 6 0 0 1 6-6h12a6 6 0 0 1 6 6v5M4 14V7h7m26 0h7v7M4 33v7h7m26 0h7v-7"/>
-              </svg>
-              <p>En attente de la vue spectateur</p>
+            <div class="screen">
+              <div class="placeholder">
+                <div class="placeholder-grid"></div>
+                <div class="placeholder-target">
+                  <svg class="placeholder-icon" aria-hidden="true">
+                    <use href="#i-headset" />
+                  </svg>
+                </div>
+                <p>En attente de la vue casque</p>
+                <span>Le direct apparaîtra ici au début du partage.</span>
+              </div>
+              <video
+                playsinline
+                muted
+                controls
+                hidden
+                aria-label="Vue casque en direct"
+              ></video
+              ><canvas
+                hidden
+                role="img"
+                aria-label="Vue casque en direct"
+              ></canvas
+              ><span class="buffering">Reconnexion…</span
+              ><span class="screen-live" aria-hidden="true"><i></i> LIVE</span>
             </div>
-            <video playsinline muted controls hidden aria-label="Vue spectateur en direct"></video>
-            <canvas hidden role="img" aria-label="Vue spectateur en direct"></canvas>
-            <span class="buffering" aria-hidden="true">Reconnexion…</span>
+            <div class="camera-footer">
+              <span><i class="indicator"></i>POV — DANS LE CASQUE</span
+              ><span class="angle-word">IMMERSION</span>
+            </div>
+          </section>
+          <section
+            class="camera avatar"
+            data-camera="avatar"
+            aria-labelledby="avatar-title"
+          >
+            <div class="caption">
+              <span class="number">02</span>
+              <div>
+                <h3 id="avatar-title">Vue spectateur</h3>
+                <p>À LA TROISIÈME PERSONNE</p>
+              </div>
+              <span class="resolution"></span
+              ><button
+                class="fullscreen"
+                type="button"
+                aria-label="Agrandir la vue spectateur"
+                title="Agrandir la vue spectateur"
+              >
+                <svg class="icon"><use href="#i-expand" /></svg>
+              </button>
+            </div>
+            <div class="screen">
+              <div class="placeholder">
+                <div class="placeholder-grid"></div>
+                <div class="placeholder-target">
+                  <svg class="placeholder-icon" aria-hidden="true">
+                    <use href="#i-avatar" />
+                  </svg>
+                </div>
+                <p>En attente de la vue spectateur</p>
+                <span>Le même jeu, avec une autre perspective.</span>
+              </div>
+              <video
+                playsinline
+                muted
+                controls
+                hidden
+                aria-label="Vue spectateur en direct"
+              ></video
+              ><canvas
+                hidden
+                role="img"
+                aria-label="Vue spectateur en direct"
+              ></canvas
+              ><span class="buffering">Reconnexion…</span
+              ><span class="screen-live" aria-hidden="true"><i></i> LIVE</span>
+            </div>
+            <div class="camera-footer">
+              <span><i class="indicator"></i>AVATAR — VUE EXTÉRIEURE</span
+              ><span class="angle-word">MOUVEMENT</span>
+            </div>
+          </section>
+        </div>
+        <p id="viewer-hint" class="viewer-hint">
+          La page se connectera automatiquement au début du partage.
+        </p>
+      </section>
+
+      <section class="session-section" aria-labelledby="session-heading">
+        <div class="section-heading">
+          <div>
+            <span class="section-index">02 /</span>
+            <h2 id="session-heading">LA SESSION</h2>
+            <span class="section-note">CE QUI SE JOUE, EN TEMPS RÉEL.</span>
           </div>
-          <div class="caption">
-            <span class="number" aria-hidden="true">02</span>
-            <div><h2 id="avatar-title">Vue spectateur</h2><p>Troisième personne · Avatar</p></div>
-            <span class="resolution" aria-label="Résolution de la vue spectateur"></span>
-            <button class="fullscreen" type="button" aria-label="Agrandir la vue spectateur" title="Agrandir la vue spectateur"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3H3v5h5m8-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
-            <span class="indicator" aria-hidden="true"></span>
+          <span id="metadata-freshness" class="freshness"
+            >En attente du casque</span
+          >
+        </div>
+        <div class="details-layout">
+          <div class="session-panel">
+            <div class="song-row">
+              <div class="cover-wrap">
+                <img
+                  id="song-cover"
+                  alt="Pochette de la chanson"
+                  referrerpolicy="no-referrer"
+                  decoding="async"
+                  hidden
+                /><svg
+                  id="cover-placeholder"
+                  class="cover-placeholder"
+                  aria-hidden="true"
+                >
+                  <use href="#i-note" />
+                </svg>
+              </div>
+              <div class="song-copy">
+                <span id="phase" class="micro-label">SESSION EN ATTENTE</span>
+                <h3 id="song-title">Le rythme arrive.</h3>
+                <p id="song-author">Les infos de la partie apparaîtront ici.</p>
+                <p id="song-mappers" class="mappers" hidden></p>
+              </div>
+              <span id="song-difficulty" class="difficulty" hidden></span>
+            </div>
+            <div id="song-timer" class="song-timer" hidden>
+              <div class="timer-labels">
+                <span id="song-elapsed">0:00</span
+                ><span id="song-duration">0:00</span>
+              </div>
+              <div
+                id="song-progress"
+                class="progress-track"
+                role="progressbar"
+                aria-label="Progression de la chanson"
+                aria-valuemin="0"
+                aria-valuemax="100"
+              >
+                <span></span>
+              </div>
+            </div>
+            <div id="metrics" class="metrics" hidden>
+              <div data-metric="score" class="metric score">
+                <span>SCORE</span><strong>—</strong>
+              </div>
+              <div data-metric="combo" class="metric">
+                <span>COMBO</span><strong>—</strong>
+              </div>
+              <div data-metric="notesMissed" class="metric">
+                <span>NOTES MANQUÉES</span><strong>—</strong>
+              </div>
+              <div data-metric="notesBadCut" class="metric">
+                <span>MAUVAISES COUPES</span><strong>—</strong>
+              </div>
+              <div data-metric="bombsHit" class="metric">
+                <span>BOMBES</span><strong>—</strong>
+              </div>
+            </div>
+            <p id="stats-placeholder" class="stats-placeholder">
+              La chanson, la difficulté et les statistiques suivront l’activité
+              partagée sur Discord.
+            </p>
           </div>
-        </section>
-      </div>
-      <p id="viewer-hint" class="footnote">Les vues apparaissent ici dès le début de la diffusion. Active le son pour entendre le jeu.</p>
+          <aside class="discord-panel" aria-labelledby="discord-heading">
+            <div class="discord-heading">
+              <svg class="icon"><use href="#i-chat" /></svg>
+              <h3 id="discord-heading">L’ACTIVITÉ DISCORD</h3>
+              <span class="discord-caption">MÊMES INFOS</span>
+            </div>
+            <div class="discord-activity">
+              <div class="discord-artwork" aria-hidden="true">
+                <div class="discord-game-mark">
+                  <img
+                    id="discord-cover"
+                    alt=""
+                    referrerpolicy="no-referrer"
+                    decoding="async"
+                    hidden
+                  /><span></span><span></span>
+                </div>
+                <img
+                  id="discord-platform-icon"
+                  class="platform-icon"
+                  alt=""
+                  referrerpolicy="no-referrer"
+                  decoding="async"
+                  hidden
+                />
+              </div>
+              <div class="discord-copy">
+                <strong>Beat Saber</strong>
+                <p id="discord-details">En attente de l’activité du casque</p>
+                <p id="discord-state" hidden></p>
+                <p id="discord-party" hidden></p>
+                <p id="discord-time" class="discord-time" hidden></p>
+                <span
+                  id="discord-platform"
+                  class="discord-platform"
+                  hidden
+                ></span>
+              </div>
+            </div>
+            <p class="discord-footnote">
+              Cette carte reprend l’activité envoyée par le mod. Elle suit tes
+              réglages d’affichage Discord.
+            </p>
+          </aside>
+        </div>
+      </section>
+      <footer class="footer">
+        <span class="footer-brand">BEAT SABER <em>LIVE</em></span
+        ><span>DEUX ANGLES. UNE SEULE PARTIE.</span
+        ><a href="#live-room">Retour au live ↑</a>
+      </footer>
     </main>
+    <noscript
+      ><p class="noscript">
+        Active JavaScript pour regarder le direct et les informations de la
+        session.
+      </p></noscript
+    >
   </body>
 </html>

@@ -2,7 +2,7 @@
 
 A Beat Saber Quest mod for displaying status on Discord
 
-Cette branche ajoute une diffusion expérimentale sur Quest autonome. Voir [le guide de configuration du live](LIVE.md).
+Cette branche ajoute une diffusion expérimentale sur Quest autonome : deux vues en paysage, son du jeu, mode cinéma et informations de session communes avec Discord. Voir [le guide du live et des tests](LIVE.md).
 
 ![Alt Text](cover.jpg)
 

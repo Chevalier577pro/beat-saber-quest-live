@@ -29,6 +29,16 @@ Le QMOD actualise la pose de l’avatar et les propriétés de la caméra à la 
 
 Validation automatique : compilation APK/ARM64, décodage AVC/AAC avec FFmpeg et contrôle des horodatages, arrêts et remplacements de session, arrêt pendant un envoi, nouveau décodeur après redémarrage, adaptation du débit, lecteur ordinateur/mobile, volume et disposition mémorisés, plein écran et retour du secours au transport rapide. Les vérifications de cette version dans le casque restent à faire : fluidité sur une carte complexe, débit réel du Wi-Fi et cas Interlope.
 
+## Site 0.3.6-live.8 : activité et nouvelle présentation
+
+Le site est réorganisé autour du live, avec une identité rouge/cyan, un mode cinéma, des vues agrandissables et une présentation adaptée au téléphone, y compris en paysage. Le son, le volume, le retour au direct, les préférences de vue et la reconnexion restent communs aux deux images. Le raccourci M gère le son et T le mode cinéma. La typographie Barlow Condensed est hébergée sur le site : source Google Fonts, licence SIL OFL 1.1 dans `live/public/fonts/OFL.txt`.
+
+Le QMOD **0.3.6-live.8** transmet aussi une copie des champs publics de l’activité qu’il envoie à Discord. Le site présente la chanson, l’artiste, les mappeurs, la pochette, la difficulté, les compteurs publiés et le temps restant. Une carte séparée reprend les textes exacts de l’activité Discord. Les données suivent les réglages du mod : une information désactivée n’est pas publiée, et la phase reste neutre si le statut est masqué. Les menus et la pause ne rendent pas le live hors ligne tant que le partage vidéo continue.
+
+Le transfert se fait hors du fil Unity, sur le worker existant et avec la clé de diffusion déjà configurée. Aucun compte Discord n’est connecté depuis le navigateur. Les identifiants de groupe et secrets de salon sont exclus. Le serveur n’accepte que les champs d’affichage prévus et expire la dernière activité après 25 secondes sans actualisation. Le site interroge `/api/activity` toutes les deux secondes au premier plan ; la cadence des nouvelles statistiques reste celle réglée dans Discord Rich Presence (5, 10 ou 15 secondes).
+
+L’APK reste **0.4.0**. Aucun nouveau réglage n’est nécessaire pour une installation déjà configurée avec la diffusion et Quest Discord App activés.
+
 ## Effets des mods et présence Discord
 
 La caméra suit désormais le repère du joueur, ce qui lui permet de suivre les déplacements du joueur animés par Noodle. Elle actualise le masque des objets visibles, la profondeur et le fondu de la caméra du jeu. Quand Vivify expose ses composants, la caméra reçoit son `CameraApplier` et son contrôleur de mots-clés.
@@ -43,7 +53,7 @@ La présence Discord est réémise au réveil du casque et toutes les dix second
 
 ## Installer et lancer le partage
 
-1. Mettre à jour **les deux composants** : QMOD 0.3.6-live.7 via ModsBeforeFriday et APK Beat Saber Live 0.4.0. Le QMOD utilise Hollywood 1.2.2 et installe automatiquement le modèle humain. Pour une installation de l’APK par ADB sur un jeu déjà patché, utiliser `adb install -r --force-queryable BeatSaberLive-Capture-0.4.0.apk` : Beat Saber pourra ainsi trouver la surface spectateur sans être repatché. Un nouveau patch MBF applique aussi la déclaration `queryPackages` incluse dans le QMOD.
+1. Mettre à jour **les deux composants** : QMOD 0.3.6-live.8 via ModsBeforeFriday et APK Beat Saber Live 0.4.0. Le QMOD utilise Hollywood 1.2.2 et installe automatiquement le modèle humain. Pour une installation de l’APK par ADB sur un jeu déjà patché, utiliser `adb install -r --force-queryable BeatSaberLive-Capture-0.4.0.apk` : Beat Saber pourra ainsi trouver la surface spectateur sans être repatché. Un nouveau patch MBF applique aussi la déclaration `queryPackages` incluse dans le QMOD.
 2. Ouvrir Beat Saber Live dans **Sources inconnues**. Renseigner l’adresse du site et la valeur de `LIVE_PUBLISH_KEY` dans Render. La clé est enregistrée dans l’application et les champs se replient ensuite dans Paramètres de diffusion. Choisir le débit et le son du jeu avant de démarrer.
 3. Appuyer sur **Partager l’écran et ouvrir Beat Saber**, autoriser l’accès audio demandé par Android puis le partage d’écran dans le casque. Android présente l’autorisation audio comme un accès au microphone, mais le code capture uniquement la sortie du jeu via AudioPlaybackCapture. Pour arrêter, rouvrir Beat Saber Live et appuyer sur **Arrêter le partage**.
 4. Dans **Mod Settings → Discord Rich Presence**, activer **Quest Discord App** et **Stream spectator camera**. Le QMOD lit les mêmes informations depuis `live.json` dans le dossier du mod.
@@ -96,3 +106,11 @@ Le navigateur a utilisé le transport MPEG-TS continu en 2560 × 720 avec audio 
 La compatibilité de toutes les cartes n’est pas validée. Le premier essai d’**Interlope** avec Vivify 0.15.3 a montré une image spectateur grise. Cette carte contient à la fois un bundle Android et un bundle Windows, mais le chemin Android de Vivify ne préparait pas le compagnon monoculaire. Le correctif 0.15.3-live.1 a été compilé et installé ; le casque a ensuite été mis en veille et son essai sur cette carte est reporté à la demande de l’utilisateur. Ne pas présenter ce cas comme validé avant un nouveau test. Les cartes sans source de shaders monoculaires exploitable restent dépendantes de leurs mods.
 
 Tester l’adaptation du débit sans casque : `./quest-capture/test.ps1` (JDK 17 ou supérieur). Les tests de session du serveur fonctionnent aussi sans FFmpeg.
+
+## Tests du site
+
+`npm --prefix live test` contrôle le serveur, les sessions et les métadonnées. Le test vidéo FFmpeg est ignoré seulement si cet outil est absent. Le serveur libère les transferts incomplets après douze secondes pour permettre une nouvelle connexion.
+
+Pour tester le lecteur dans Chromium : se placer dans le dossier live, exécuter `npm ci`, puis `npx playwright install chromium` et `npm run test:browser`. Les variables `FFMPEG` et `BROWSER_PATH` permettent de réutiliser des exécutables existants. Les captures sont écrites dans un dossier temporaire, ou dans `BROWSER_ARTIFACTS` si ce dossier est fourni. Le test utilise des mires et une activité synthétique sur un serveur local ; il ne publie aucune fausse partie sur le site public.
+
+Les essais automatiques de la nouvelle interface couvrent six largeurs d’écran, la correspondance des champs Discord, le nettoyage des données au retour au menu, le volume et les vues mémorisés, le plein écran, le mode cinéma, la lecture commune des deux panneaux et la reconnexion après coupure du transport rapide. Un essai du transport de dix minutes avec huit spectateurs et 249 reconnexions s’est terminé sans erreur d’envoi ; mémoire résidente maximale observée localement : 219 Mio. Cela ne remplace pas la validation de la nouvelle version sur le Quest réveillé.

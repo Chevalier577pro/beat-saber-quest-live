@@ -65,6 +65,8 @@ namespace {
     constexpr auto settingsPath = "/sdcard/ModData/com.beatgames.beatsaber/Mods/DiscordRichPresence/live.json";
     constexpr size_t maxSegmentSize = 1'500'000;
     constexpr int frameRate = 24;
+    std::mutex activityMutex;
+    std::string activitySnapshot;
 
     struct Settings {
         std::string url;
@@ -127,11 +129,14 @@ namespace {
             int previousStatus = 0;
             auto nextCheck = Clock::now();
             auto nextShaderCheck = Clock::now();
+            std::string lastActivity;
+            auto nextActivityAttempt = Clock::now();
+            int previousActivityStatus = 0;
             while (true) {
                 Bytes work;
                 {
                     std::unique_lock lock(mutex);
-                    changed.wait_until(lock, nextCheck, [this] { return stopped || !pending.empty(); });
+                    changed.wait_until(lock, std::min(nextCheck, Clock::now() + std::chrono::seconds(1)), [this] { return stopped || !pending.empty(); });
                     if (stopped) return;
                     work.swap(pending);
                 }
@@ -150,6 +155,21 @@ namespace {
                         povLastSeen = status > 0 ? Clock::now().time_since_epoch().count() : 0;
                     }
                     nextCheck = Clock::now() + std::chrono::seconds(3);
+                }
+                std::string activity;
+                {
+                    std::lock_guard lock(activityMutex);
+                    activity = activitySnapshot;
+                }
+                if (!activity.empty() && activity != lastActivity && Clock::now() >= nextActivityAttempt) {
+                    const auto bytes = std::span(reinterpret_cast<const uint8_t*>(activity.data()), activity.size());
+                    const int status = QuestLive::Upload(settings.url + "/api/ingest/activity", settings.key, id, bytes);
+                    if (status == 204) lastActivity = std::move(activity);
+                    else nextActivityAttempt = Clock::now() + std::chrono::seconds(3);
+                    if (status != previousActivityStatus) {
+                        logger.info("Live activity upload HTTP {}", status);
+                        previousActivityStatus = status;
+                    }
                 }
                 if (!work.empty() && LegacyPovActive()) {
                     const auto status = QuestLive::Upload(settings.url + "/api/ingest/avatar", settings.key, id, work);
@@ -521,6 +541,12 @@ namespace {
 void QuestLive::InstallHooks() {
     INSTALL_HOOK(logger, LiveControllerUpdate);
     INSTALL_HOOK(logger, LiveCenterUpdate);
+}
+
+void QuestLive::UpdateActivity(std::string snapshot) {
+    if (snapshot.size() > 32'000) return;
+    std::lock_guard lock(activityMutex);
+    activitySnapshot = std::move(snapshot);
 }
 
 std::string QuestLive::WatchUrl() {

@@ -7,7 +7,7 @@
   "author": "Jess",
   "packageId": "com.beatgames.beatsaber",
   "packageVersion": "1.40.8_7379",
-  "description": "A Beat Saber Quest mod for displaying stats on Discord",
+  "description": "Discord Rich Presence with synchronized Quest live views and shared activity",
   "mbfManifestRequirements": {
     "queryPackages": [
       "com.discord",

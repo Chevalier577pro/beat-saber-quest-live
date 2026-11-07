@@ -323,7 +323,9 @@ public final class CaptureService extends Service {
         stopping = true;
         running = false;
         uploads.getQueue().clear();
-        if (attemptedUpload) uploads.execute(() -> request("DELETE", null, 0, false, 0));
+        // A slow/in-flight POST must not hold the stop request behind it.
+        // The server retires this session before accepting any late body.
+        if (attemptedUpload) new Thread(() -> request("DELETE", null, 0, false, 0), "Quest live stop").start();
         uploads.shutdown();
         if (projection != null) {
             projection.unregisterCallback(callback);

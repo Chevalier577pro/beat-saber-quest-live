@@ -167,16 +167,16 @@ public final class CaptureActivity extends Activity {
     }
 
     private void startCapture() {
+        if (CaptureService.running) {
+            openBeatSaber();
+            return;
+        }
         String origin = url.getText().toString().trim().replaceFirst("/$", "");
         String secret = key.getText().toString().trim();
         if (!isValid(origin, secret)) {
             CaptureService.status = "Renseigne l’adresse HTTPS et la clé de diffusion.";
             status.setText(CaptureService.status);
             configuration.setVisibility(View.VISIBLE);
-            return;
-        }
-        if (CaptureService.running) {
-            openBeatSaber();
             return;
         }
         settings(this).edit().putString("url", origin).putString("key", secret)

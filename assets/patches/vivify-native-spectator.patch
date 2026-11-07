@@ -1,0 +1,27 @@
+diff --git a/src/VivifyAssets.cpp b/src/VivifyAssets.cpp
+index 63cdaf11..abd395b0 100644
+--- a/src/VivifyAssets.cpp
++++ b/src/VivifyAssets.cpp
+@@ -1017,6 +1017,10 @@ void Runtime::SelectBundleForLevel() {
+       PaperLogger.info("Vivify bundle selection: using local Android bundle '{}'", androidBundlePath);
+     }
+     BeginAndroidBundleLoad(_selectedLevelPath, androidBundlePath);
++    // A live spectator still needs single-view shaders when the headset uses
++    // the original Android bundle. Keep that bundle and prepare the PC shader
++    // companion for the secondary camera, using the existing camera marker.
++    PrepareBlitCompanion(_selectedLevelPath, ResolvePcBundlePath(_selectedLevelPath));
+     return;
+   }
+ 
+@@ -1452,6 +1456,11 @@ void Runtime::FinishBlitCompanion(bool current) {
+   if (!current) return;
+   _blitCompanionLevel = _blitCompanionLoadingLevel;
+   _blitCompanionWantsPrefabs = _blitCompanionLoadingWantsPrefabs;
++  // A player can start before asynchronous companion loading has finished.
++  // Register the environment already spawned, as well as future prefabs.
++  if (_blitCompanionWantsPrefabs) {
++    for (auto const& [id, prefab] : _livePrefabs) RegisterSingleViewMaterials(prefab.gameObject);
++  }
+   PaperLogger.info("Vivify Blit: {} single-view shader(s) ready for blits into screen textures{} ('{}')",
+                    _singleViewShaders.size(), _blitCompanionWantsPrefabs ? " and the map's texture cameras" : "",
+                    _blitCompanionLoadingPath);

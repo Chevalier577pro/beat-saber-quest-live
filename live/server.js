@@ -21,6 +21,8 @@ const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/app.css", ["app.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["/favicon.svg", ["favicon.svg", "image/svg+xml"]],
+  ["/social-card.png", ["social-card.png", "image/png"]],
   ["/activity-ui.js", ["activity-ui.js", "text/javascript; charset=utf-8"]],
   [
     "/fonts/barlow-condensed-semibold.woff2",

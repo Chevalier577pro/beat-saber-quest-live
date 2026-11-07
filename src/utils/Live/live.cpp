@@ -442,9 +442,16 @@ namespace {
             StartCapture(session, current);
         }
         auto pose = headCamera->get_transform();
+        const auto trackedHand = [&](size_t side) -> Transform* {
+            auto controller = controllers[side];
+            if (!controller || !controller->get_poseValid() || !controller->get_active()) return nullptr;
+            auto hand = controller->get_transform();
+            // Disconnected controllers can retain an origin/default pose.
+            if (Subtract(hand->get_position(), pose->get_position()).get_sqrMagnitude() > 1.6f) return nullptr;
+            return hand.ptr();
+        };
         HumanAvatar::Update(pose.ptr(), playerOrigin ? playerOrigin.ptr() : nullptr,
-            controllers[0] ? controllers[0]->get_transform().ptr() : nullptr,
-            controllers[1] ? controllers[1]->get_transform().ptr() : nullptr);
+            trackedHand(0), trackedHand(1));
         spectatorCamera->set_cullingMask((headCamera->get_cullingMask() | (1 << avatarLayer) | (1 << thirdPersonLayer)) & ~(1 << firstPersonLayer));
         spectatorCamera->set_farClipPlane(headCamera->get_farClipPlane());
         spectatorCamera->set_depthTextureMode(headCamera->get_depthTextureMode());

@@ -71,13 +71,13 @@ namespace {
     }
 
     void Arm(size_t side, Transform* controller) {
-        if (!controller) return;
         auto& upper=bones[armIndices[side][0]];
         auto& lower=bones[armIndices[side][1]];
         auto& wrist=bones[armIndices[side][2]];
         auto rootTransform=root->get_transform();
         const auto shoulder=rootTransform->TransformPoint(upper.worldPosition);
-        const auto target=controller->get_position();
+        const auto target=controller ? controller->get_position()
+            : rootTransform->TransformPoint(Add(upper.worldPosition,{side==0?-.08f:.08f,-.4f,.07f}));
         auto direction=Sub(target,shoulder);
         const float distance=direction.get_magnitude();
         if(distance<.02f) return;
@@ -99,7 +99,9 @@ namespace {
         const auto lowerRotation=Rotate(Quaternion::FromToRotation(lowerRest,Sub(target,elbow)),Rotate(bodyRotation,lower.worldRotation));
         upper.transform->SetPositionAndRotation(shoulder,upperRotation);
         lower.transform->SetPositionAndRotation(elbow,lowerRotation);
-        wrist.transform->SetPositionAndRotation(target,Rotate(controller->get_rotation(),wrist.worldRotation));
+        const auto handRotation=controller ? Rotate(controller->get_rotation(),wrist.worldRotation)
+            : Rotate(Quaternion::FromToRotation(lowerRest,Sub(target,elbow)),Rotate(bodyRotation,wrist.worldRotation));
+        wrist.transform->SetPositionAndRotation(target,handRotation);
     }
 }
 

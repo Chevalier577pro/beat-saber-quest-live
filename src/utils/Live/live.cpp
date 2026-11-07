@@ -1,5 +1,6 @@
 #include "live.hpp"
 #include "spectator-output.hpp"
+#include "human-avatar.hpp"
 
 #include "config.hpp"
 #include "main.hpp"
@@ -11,6 +12,8 @@
 #include "GlobalNamespace/MainEffectContainerSO.hpp"
 #include "GlobalNamespace/MainEffectController.hpp"
 #include "GlobalNamespace/VRController.hpp"
+#include "GlobalNamespace/PlayerTransforms.hpp"
+#include "UnityEngine/Behaviour.hpp"
 #include "UnityEngine/Application.hpp"
 #include "UnityEngine/Camera.hpp"
 #include "UnityEngine/CameraClearFlags.hpp"
@@ -34,6 +37,7 @@
 #include "UnityEngine/TextureWrapMode.hpp"
 #include "UnityEngine/FilterMode.hpp"
 #include "UnityEngine/Transform.hpp"
+#include "System/Type.hpp"
 #include "UnityEngine/XR/XRNode.hpp"
 #include "utils/quest_discord.hpp"
 
@@ -214,14 +218,13 @@ namespace {
     std::string captureSurface;
     Clock::time_point nextSurfacePoll;
     Clock::time_point nextRender;
+    Clock::time_point nextEffectPoll;
     int64_t renderedAt = 0;
     std::array<UnityW<VRController>, 2> controllers;
-    UnityW<GameObject> body;
-    UnityW<GameObject> head;
-    std::array<UnityW<GameObject>, 2> hands;
-    std::array<UnityW<GameObject>, 2> arms;
+    UnityW<Transform> playerOrigin;
     UnityW<Material> avatarMaterial;
-    std::vector<UnityW<Mesh>> avatarMeshes;
+    UnityW<Behaviour> vivifyApplier;
+    UnityW<Behaviour> singleViewShaders;
     constexpr int avatarLayer = 30;
     constexpr int firstPersonLayer = 6;
     constexpr int thirdPersonLayer = 3;
@@ -233,54 +236,6 @@ namespace {
 
     Vector3 Add(Vector3 a, Vector3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
     Vector3 Subtract(Vector3 a, Vector3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-
-    UnityW<GameObject> MakePart(PrimitiveType shape, Color color, Vector3 scale) {
-        auto part = GameObject::CreatePrimitive(shape);
-        part->set_layer(avatarLayer);
-        part->get_transform()->set_localScale(scale);
-        if (auto collider = part->GetComponent<Collider*>()) Object::Destroy(collider);
-        if (avatarMaterial) {
-            // Use an unlit shader present in the player. The default primitive
-            // material can turn entirely black in Beat Saber's unlit scenes.
-            auto mesh = part->GetComponent<MeshFilter*>()->get_mesh();
-            avatarMeshes.push_back(mesh);
-            auto normals = mesh->get_normals();
-            ArrayW<Color32> colors(mesh->get_vertexCount());
-            for (size_t i = 0; i < colors.size(); ++i) {
-                const auto normal = normals[i];
-                const float light = std::clamp(0.77f + normal.y * 0.13f - normal.z * 0.09f, 0.55f, 1.0f);
-                colors[i] = Color32::op_Implicit___UnityEngine__Color32(
-                    {color.r * light, color.g * light, color.b * light, 1.0f});
-            }
-            mesh->set_colors32(colors);
-            part->GetComponent<Renderer*>()->set_sharedMaterial(avatarMaterial.ptr());
-        }
-        return part;
-    }
-
-    void MoveAvatar(Transform* headPose) {
-        const auto position = headPose->get_position();
-        head->get_transform()->SetPositionAndRotation(position, headPose->get_rotation());
-        const auto shoulders = Add(position, {0, -0.24f, 0.04f});
-        body->get_transform()->set_position(Add(shoulders, {0, -0.24f, 0}));
-
-        for (size_t i = 0; i < hands.size(); ++i) {
-            const auto shoulder = Add(shoulders, {i == 0 ? -0.18f : 0.18f, 0, 0});
-            auto controller = controllers[i];
-            hands[i]->SetActive(static_cast<bool>(controller));
-            arms[i]->SetActive(static_cast<bool>(controller));
-            if (!controller) continue;
-            const auto grip = controller->get_transform()->get_position();
-            hands[i]->get_transform()->set_position(grip);
-            auto arm = arms[i]->get_transform();
-            auto direction = Subtract(grip, shoulder);
-            arm->set_position(Add(shoulder, Vector3::op_Multiply(direction, 0.5f)));
-            if (direction.get_sqrMagnitude() > 0.0001f) {
-                arm->set_rotation(Quaternion::FromToRotation({0, 1, 0}, direction));
-            }
-            arm->set_localScale({0.09f, direction.get_magnitude() * 0.5f, 0.09f});
-        }
-    }
 
     void StopCapture() {
         if (restoreHeadMask && headCamera) {
@@ -298,18 +253,44 @@ namespace {
         }
         if (spectatorTexture) Object::Destroy(spectatorTexture.ptr());
         spectatorTexture = nullptr;
-        for (auto part : {body, head, hands[0], hands[1], arms[0], arms[1]}) {
-            if (part) Object::Destroy(part.ptr());
-        }
-        for (auto mesh : avatarMeshes) {
-            if (mesh) Object::Destroy(mesh.ptr());
-        }
-        avatarMeshes.clear();
+        HumanAvatar::Stop();
         if (avatarMaterial) Object::Destroy(avatarMaterial.ptr());
         avatarMaterial = nullptr;
         spectatorCamera = headCamera = nullptr;
-        body = head = nullptr;
-        hands = arms = {};
+        playerOrigin = nullptr;
+        vivifyApplier = singleViewShaders = nullptr;
+    }
+
+    void SyncModEffects() {
+        if (Clock::now() < nextEffectPoll) return;
+        nextEffectPoll = Clock::now() + std::chrono::milliseconds(500);
+        auto destination = spectatorCamera->get_gameObject();
+        static const auto applierClass = il2cpp_utils::GetClassFromName("Vivify", "CameraApplier");
+        static const auto keywordClass = il2cpp_utils::GetClassFromName("Vivify", "MultipassKeywordController");
+        static const auto singleViewClass = il2cpp_utils::GetClassFromName("Vivify", "SingleViewCameraShaders");
+        // Resolve optional mod components at runtime, without requiring Vivify
+        // to be installed or linking against a specific native C++ class layout.
+        const auto mirror = [&](const char* name, Il2CppClass* klass, UnityW<Behaviour>& attached) {
+            if (!klass) return;
+            auto type = reinterpret_cast<System::Type*>(il2cpp_utils::GetSystemType(klass));
+            auto source = headCamera->get_gameObject()->GetComponent(type);
+            if (!source && !attached) return;
+            if (!attached && source) {
+                auto component = destination->AddComponent(type);
+                attached = reinterpret_cast<Behaviour*>(component.ptr());
+                logger.info("Quest Live attached optional Vivify {}", name);
+            }
+            if (attached) {
+                attached->set_enabled(source && reinterpret_cast<Behaviour*>(source.ptr())->get_enabled());
+            }
+        };
+        mirror("CameraApplier", applierClass, vivifyApplier);
+        mirror("MultipassKeywordController", keywordClass, singleViewShaders);
+        // Newer Vivify versions provide single-view twins of multiview shaders.
+        if (singleViewClass) {
+            auto type = reinterpret_cast<System::Type*>(il2cpp_utils::GetSystemType(singleViewClass));
+            if (!destination->GetComponent(type)) destination->AddComponent(type);
+        }
     }
 
     void CopyCameraEffects(GameObject* destination) {
@@ -348,6 +329,7 @@ namespace {
         camera->set_stereoTargetEye(StereoTargetEyeMask::None);
         camera->set_cullingMask(mask);
         camera->get_transform()->SetPositionAndRotation(position, rotation);
+        if (playerOrigin) camera->get_transform()->SetParent(playerOrigin->get_parent().ptr(), true);
         camera->ResetProjectionMatrix();
         camera->ResetWorldToCameraMatrix();
         CopyCameraEffects(object);
@@ -388,6 +370,7 @@ namespace {
 
     void StartCapture(const std::shared_ptr<Session>& session, UnityW<Camera> camera) {
         headCamera = camera;
+        if (auto player = Object::FindObjectOfType<GlobalNamespace::PlayerTransforms*>()) playerOrigin = player->_originTransform;
         auto headPose = headCamera->get_transform();
         const auto position = headPose->get_position();
         const auto spectatorPosition = Add(position, {1.65f, 0.48f, -2.45f});
@@ -403,12 +386,7 @@ namespace {
         } else {
             logger.warn("Quest Live could not load the avatar's unlit shader");
         }
-        body = MakePart(PrimitiveType::Capsule, {0.16f, 0.42f, 0.76f, 1}, {0.37f, 0.34f, 0.23f});
-        head = MakePart(PrimitiveType::Cube, {0.72f, 0.83f, 0.95f, 1}, {0.23f, 0.19f, 0.24f});
-        hands[0] = MakePart(PrimitiveType::Sphere, {1, 0.18f, 0.35f, 1}, {0.15f, 0.15f, 0.15f});
-        hands[1] = MakePart(PrimitiveType::Sphere, {0.18f, 0.6f, 1, 1}, {0.15f, 0.15f, 0.15f});
-        for (auto& arm : arms) arm = MakePart(PrimitiveType::Capsule, {0.4f, 0.43f, 0.64f, 1}, {0.1f, 0.1f, 0.1f});
-        MoveAvatar(headPose.ptr());
+        if (avatarMaterial) HumanAvatar::Start(headPose.ptr(), playerOrigin ? playerOrigin.ptr() : nullptr, avatarMaterial.ptr(), avatarLayer);
         const int spectatorMask = (mask | avatarBit | (1 << thirdPersonLayer)) & ~(1 << firstPersonLayer);
         CreateCamera(session, spectatorPosition, Quaternion::LookRotation(Subtract(focus, spectatorPosition)), spectatorMask);
         logger.info("Quest Live spectator capture started");
@@ -464,7 +442,20 @@ namespace {
             StartCapture(session, current);
         }
         auto pose = headCamera->get_transform();
-        MoveAvatar(pose.ptr());
+        HumanAvatar::Update(pose.ptr(), playerOrigin ? playerOrigin.ptr() : nullptr,
+            controllers[0] ? controllers[0]->get_transform().ptr() : nullptr,
+            controllers[1] ? controllers[1]->get_transform().ptr() : nullptr);
+        spectatorCamera->set_cullingMask((headCamera->get_cullingMask() | (1 << avatarLayer) | (1 << thirdPersonLayer)) & ~(1 << firstPersonLayer));
+        spectatorCamera->set_farClipPlane(headCamera->get_farClipPlane());
+        spectatorCamera->set_depthTextureMode(headCamera->get_depthTextureMode());
+        spectatorCamera->set_backgroundColor(headCamera->get_backgroundColor());
+        const auto clear = headCamera->get_clearFlags();
+        spectatorCamera->set_clearFlags(clear == CameraClearFlags::Depth || clear == CameraClearFlags::Nothing
+            ? CameraClearFlags::SolidColor : clear);
+        if (auto source = headCamera->GetComponent<GlobalNamespace::MainEffectController*>()) {
+            if (auto target = spectatorCamera->GetComponent<GlobalNamespace::MainEffectController*>()) target->_fadeValue = source->_fadeValue;
+        }
+        SyncModEffects();
         if (surfaceOutput) {
             const auto now = Clock::now();
             const bool render = now >= nextRender;

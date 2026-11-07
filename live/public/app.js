@@ -17,6 +17,7 @@ let programPlayer = null;
 let programGeneration = 0;
 let hasAudio = false;
 let wantsAudio = false;
+const failedRealtime = new Set();
 
 function updateAudio() {
   const enabled = hasAudio && !program.muted;
@@ -63,7 +64,7 @@ function closeProgram() {
   updateAudio();
 }
 
-function connectProgram(url, audio) {
+function connectProgram(url, audio, realtime) {
   if (programUrl === url) return;
   closeProgram();
   for (const camera of cameras) disconnect(camera);
@@ -73,10 +74,28 @@ function connectProgram(url, audio) {
   program.muted = !wantsAudio;
   hasAudio = audio;
   updateAudio();
-  if (program.canPlayType('application/vnd.apple.mpegurl')) {
+  if (realtime && !failedRealtime.has(url) && window.mpegts?.getFeatureList().mseLivePlayback) {
+    const socketUrl = new URL(realtime, location.href);
+    socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const player = window.mpegts.createPlayer({type: 'mpegts', isLive: true, url: socketUrl.href, hasAudio: audio}, {
+      enableStashBuffer: false, lazyLoad: false,
+      liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 1.2, liveBufferLatencyMinRemain: .35,
+      liveSync: true, liveSyncMaxLatency: .9, liveSyncTargetLatency: .4, liveSyncPlaybackRate: 1.1,
+      autoCleanupSourceBuffer: true, autoCleanupMaxBackwardDuration: 8, autoCleanupMinBackwardDuration: 2,
+    });
+    programPlayer = player;
+    player.on(window.mpegts.Events.ERROR, () => {
+      if (programPlayer !== player) return;
+      failedRealtime.add(url);
+      closeProgram();
+      connectProgram(url, audio, null);
+    });
+    player.attachMediaElement(program);
+    player.load();
+  } else if (program.canPlayType('application/vnd.apple.mpegurl')) {
     program.src = url;
   } else if (window.Hls?.isSupported()) {
-    const player = new window.Hls({liveSyncDuration: 3, liveMaxLatencyDuration: 9});
+    const player = new window.Hls({liveSyncDuration: .9, liveMaxLatencyDuration: 3, maxBufferLength: 3, backBufferLength: 2, maxLiveSyncPlaybackRate: 1.1});
     programPlayer = player;
     player.on(window.Hls.Events.ERROR, (_, detail) => {
       if (detail.fatal && programPlayer === player) closeProgram();
@@ -171,7 +190,7 @@ async function refresh() {
     const response = await fetch('/api/live', {signal: AbortSignal.timeout(7000)});
     if (!response.ok) throw new Error('Statut indisponible');
     const feeds = await response.json();
-    if (feeds.sync) connectProgram(feeds.sync, feeds.audio === true);
+    if (feeds.sync) connectProgram(feeds.sync, feeds.audio === true, feeds.realtime);
     else {
       if (programUrl) closeProgram();
       for (const camera of cameras) connect(camera, feeds[camera.view]);
@@ -183,7 +202,7 @@ async function refresh() {
     status.textContent = 'Reconnexion…';
     status.dataset.live = 'false';
   } finally {
-    setTimeout(refresh, 3500);
+    setTimeout(refresh, 1000);
   }
 }
 

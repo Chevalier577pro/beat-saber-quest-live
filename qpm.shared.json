@@ -7,7 +7,7 @@
     "info": {
       "name": "Discord Rich Presence",
       "id": "discordrichpresence",
-      "version": "0.3.6-live.5",
+      "version": "0.3.6-live.6",
       "url": "https://github.com/RainzDev/BSQ_DiscordRichPresence",
       "additionalData": {
         "overrideSoName": "libdiscordrichpresence.so",
@@ -39,7 +39,8 @@
       "qmodIncludeDirs": [
         "./build",
         "./extern/libs",
-        "."
+        ".",
+        "./assets/avatar"
       ],
       "qmodIncludeFiles": [],
       "qmodOutput": "./DiscordRichPresence.qmod"

@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": {"node": "24.x"},
-  "scripts": {"start": "node server.js", "test": "node --test"},
-  "dependencies": {"hls.js": "1.6.16"}
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "hls.js": "1.6.16",
+    "mpegts.js": "1.8.2",
+    "ws": "8.22.1"
+  }
 }

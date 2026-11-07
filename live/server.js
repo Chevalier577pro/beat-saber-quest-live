@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
+import {WebSocketServer, WebSocket} from 'ws';
 import { makeProgramSegment, makeSegment, readGop, readProgram } from './transport.js';
 
 const maxBytes = 1_500_000;
@@ -15,6 +16,7 @@ const assets = new Map([
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/hls.js', ['../node_modules/hls.js/dist/hls.light.min.js', 'text/javascript; charset=utf-8']],
+  ['/mpegts.js', ['../node_modules/mpegts.js/dist/mpegts.js', 'text/javascript; charset=utf-8']],
 ]);
 
 function send(res, status, type, body = '') {
@@ -36,12 +38,14 @@ export async function liveServer(key) {
   const cameras = new Map();
   const uploading = new Set();
   let nextStream = 0;
+  const sockets = new WebSocketServer({noServer: true, perMessageDeflate: false, maxPayload: 1024});
+  const discard = feed => { for (const viewer of feed?.viewers ?? []) viewer.close(1001); };
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     const path = req.url.split('?', 1)[0];
     const now = Date.now();
     for (const [view, feed] of cameras) {
-      if (now - feed.last > expiresAfter) cameras.delete(view);
+      if (now - feed.last > expiresAfter) { discard(feed); cameras.delete(view); }
     }
 
     if (req.method === 'GET' && files.has(path)) {
@@ -58,6 +62,7 @@ export async function liveServer(key) {
       if (combined?.segments.length >= 2) {
         feeds.sync = '/live/sync/' + combined.id + '/index.m3u8';
         feeds.audio = combined.hasAudio;
+        feeds.realtime = '/live/sync/' + combined.id + '/live.ts';
       }
       return json(res, 200, feeds);
     }
@@ -71,7 +76,7 @@ export async function liveServer(key) {
       const session = req.headers['x-live-session'] ?? '';
       if (!/^[a-f0-9]{16,32}$/.test(session)) return json(res, 400, {error: 'Session invalide'});
       if (req.method === 'DELETE') {
-        if (cameras.get(view)?.session === session) cameras.delete(view);
+        if (cameras.get(view)?.session === session) { discard(cameras.get(view)); cameras.delete(view); }
         return send(res, 204, 'text/plain');
       }
       const combined = view === 'sync';
@@ -97,9 +102,10 @@ export async function liveServer(key) {
         const ticks = Math.round(durationUs * 0.09);
         let feed = cameras.get(view);
         if (feed?.session !== session || feed.hasAudio !== hasAudio) {
+          discard(feed);
           feed = {
             session, id: session + '-' + nextStream++, firstTick: 0,
-            continuity: new Map(), segments: [], sequence: 0, hasAudio,
+            continuity: new Map(), segments: [], sequence: 0, hasAudio, viewers: new Set(),
           };
           cameras.set(view, feed);
         }
@@ -107,7 +113,12 @@ export async function liveServer(key) {
           ? makeProgramSegment(program, feed.firstTick, feed.continuity)
           : makeSegment(units, ticks, feed.firstTick, feed.continuity);
         feed.segments.push({id: feed.sequence++, duration: ticks / 90_000, data});
-        if (feed.segments.length > windowSize + 2) feed.segments.shift();
+        if (feed.segments.length > (combined ? 14 : windowSize + 2)) feed.segments.shift();
+        for (const viewer of feed.viewers) {
+          // A slow viewer reconnects at the live edge instead of accumulating delay.
+          if (viewer.bufferedAmount > 1_500_000) viewer.close(1013, 'Reconnecting at live edge');
+          else if (viewer.readyState === WebSocket.OPEN) viewer.send(data);
+        }
         feed.firstTick += ticks;
         feed.last = Date.now();
         return send(res, feed.segments.length >= 2 ? 204 : 202, 'text/plain');
@@ -124,9 +135,9 @@ export async function liveServer(key) {
       const [, view, session, file] = hls;
       const feed = cameras.get(view);
       if (feed?.id === session && file === 'index.m3u8') {
-        const segments = feed.segments.slice(-windowSize);
+        const segments = feed.segments.slice(view === 'sync' ? -12 : -windowSize);
         const lines = [
-          '#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:' + (view === 'sync' ? 2 : 5),
+          '#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:' + Math.max(1, Math.ceil(Math.max(...segments.map(s => s.duration)))),
           '#EXT-X-MEDIA-SEQUENCE:' + segments[0].id, '#EXT-X-INDEPENDENT-SEGMENTS',
         ];
         for (const segment of segments) lines.push('#EXTINF:' + segment.duration.toFixed(6) + ',', segment.id + '.ts');
@@ -137,6 +148,22 @@ export async function liveServer(key) {
     }
     return json(res, 404, {error: 'Introuvable'});
   });
+  server.on('upgrade', (request, socket, head) => {
+    const match = /^\/live\/sync\/([a-f0-9]{16,32}-\d+)\/live\.ts$/.exec(request.url);
+    const feed = cameras.get('sync');
+    if (!match || !feed || feed.id !== match[1] || Date.now() - feed.last > expiresAfter) {
+      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    sockets.handleUpgrade(request, socket, head, viewer => {
+      feed.viewers.add(viewer);
+      viewer.on('error', () => viewer.terminate());
+      viewer.on('close', () => feed.viewers.delete(viewer));
+      viewer.send(feed.segments.at(-1).data);
+    });
+  });
+  server.on('close', () => { for (const viewer of sockets.clients) viewer.terminate(); sockets.close(); });
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

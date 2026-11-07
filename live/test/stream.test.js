@@ -4,6 +4,7 @@ import {randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import test from 'node:test';
 import {liveServer} from '../server.js';
+import {WebSocket} from 'ws';
 
 const ffmpeg = process.env.FFMPEG || 'ffmpeg';
 let available = true;
@@ -63,11 +64,13 @@ test('one 2560×720 HLS program preserves video and game audio timestamps', {ski
     Authorization: 'Bearer ' + key, 'X-Live-Session': '0123456789abcdef',
     'X-Live-Audio': '1', 'X-Live-Duration-Us': '1000000',
   };
+  let viewer;
   try {
     assert.equal((await fetch(origin + '/api/ingest/sync', {method: 'POST', body: 'unauthorized'})).status, 401);
     assert.equal((await fetch(origin + '/api/ingest/sync', {method: 'POST', headers, body: Buffer.alloc(12)})).status, 422);
     const video = videoFrames();
     const audio = audioFrames();
+    const bodies = [];
     for (let second = 0; second < 3; second++) {
       const picture = Buffer.concat(video.slice(second * 30, (second + 1) * 30)
         .map((frame, index) => timed(Math.round(index * 1e6 / 30), frame)));
@@ -75,8 +78,10 @@ test('one 2560×720 HLS program preserves video and game audio timestamps', {ski
       size.writeUInt32BE(picture.length);
       const sound = audio.filter(frame => frame.time >= second * 1e6 && frame.time < (second + 1) * 1e6)
         .map(frame => timed(frame.time - second * 1e6, frame.data));
+      const body = Buffer.concat([size, picture, ...sound]);
+      bodies.push(body);
       const response = await fetch(origin + '/api/ingest/sync', {
-        method: 'POST', headers, body: Buffer.concat([size, picture, ...sound]),
+        method: 'POST', headers, body,
       });
       assert.equal(response.status, second === 0 ? 202 : 204);
     }
@@ -91,6 +96,14 @@ test('one 2560×720 HLS program preserves video and game audio timestamps', {ski
       packets.push(Buffer.from(await (await fetch(new URL(name, origin + status.sync))).arrayBuffer()));
     }
     const transport = Buffer.concat(packets);
+    viewer = new WebSocket(origin.replace('http:', 'ws:') + status.realtime);
+    const firstPacket = once(viewer, 'message');
+    await once(viewer, 'open');
+    assert.deepEqual((await firstPacket)[0], packets.at(-1), 'a live viewer starts with the latest GOP');
+    const nextPacket = once(viewer, 'message');
+    assert.equal((await fetch(origin + '/api/ingest/sync', {method: 'POST', headers, body: bodies[0]})).status, 204);
+    const pushed = (await nextPacket)[0];
+    assert.ok(pushed.length > 188 && pushed[0] === 0x47, 'new GOPs are pushed without playlist polling');
     const decoded = execFileSync(ffmpeg, [
       '-hide_banner', '-loglevel', 'error', '-xerror', '-f', 'mpegts', '-i', 'pipe:0',
       '-map', '0:v', '-f', 'framemd5', 'pipe:1',
@@ -123,6 +136,7 @@ test('one 2560×720 HLS program preserves video and game audio timestamps', {ski
     assert.equal((await fetch(origin + '/api/ingest/sync', {method: 'DELETE', headers})).status, 204);
     assert.deepEqual(await (await fetch(origin + '/api/live')).json(), {pov: null, avatar: null});
   } finally {
+    viewer?.terminate();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   }

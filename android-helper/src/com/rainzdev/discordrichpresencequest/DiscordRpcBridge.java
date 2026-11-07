@@ -17,6 +17,7 @@ import android.content.BroadcastReceiver;
 import android.content.IntentFilter;
 import android.content.Intent;
 import android.os.Process;
+import android.os.PowerManager;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -112,6 +113,8 @@ public final class DiscordRpcBridge {
     private volatile String state = "DISCONNECTED";
     private volatile String lastError = "";
     private volatile String pendingFrame;
+    private String lastActivityFrame;
+    private boolean screenActive = true;
     // ServiceConnection callbacks may run on Android's main thread while JNI
     // calls arrive from a native worker, so every cross-thread field needs
     // either volatile visibility or synchronization on this bridge instance.
@@ -206,7 +209,7 @@ public final class DiscordRpcBridge {
                     // inside the same critical section safely calls the
                     // synchronized method while preventing a newer native frame
                     // from being delivered first.
-                    if (queued != null) sendFrame(queued);
+                    if (queued != null) sendRawFrame(queued);
                 }
             } catch (Exception error) {
                 connection = null;
@@ -247,6 +250,8 @@ public final class DiscordRpcBridge {
         // Activity context rather than storing a null reference for bindService.
         Context applicationContext = context.getApplicationContext();
         this.context = applicationContext != null ? applicationContext : context;
+        PowerManager power = (PowerManager) this.context.getSystemService(Context.POWER_SERVICE);
+        screenActive = power == null || power.isInteractive();
 
         // Register a receiver to clear activity when the device screen turns
         // off or the system is shutting down. Use the application context so
@@ -260,13 +265,16 @@ public final class DiscordRpcBridge {
                         try {
                             String clear = "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + Process.myPid() + ",\"activity\":null},\"nonce\":\"power_off\"}";
                             synchronized (DiscordRpcBridge.this) {
-                                // Best-effort: send the clear frame even if not
-                                // currently bound/connected. sendFrame will
-                                // queue it as pending if appropriate.
-                                sendFrame(clear);
+                                screenActive = false;
+                                sendRawFrame(clear);
                             }
                         } catch (Exception e) {
                             Log.w(TAG, "Failed to send clear activity on power-off", e);
+                        }
+                    } else if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) {
+                        synchronized (DiscordRpcBridge.this) {
+                            screenActive = true;
+                            if (lastActivityFrame != null) sendRawFrame(lastActivityFrame);
                         }
                     }
                 }
@@ -274,6 +282,8 @@ public final class DiscordRpcBridge {
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SHUTDOWN);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
             this.context.registerReceiver(screenReceiver, filter);
             receiverRegistered = true;
         } catch (Exception e) {
@@ -315,6 +325,21 @@ public final class DiscordRpcBridge {
     }
 
     public synchronized boolean sendFrame(String frame) {
+        try {
+            JSONObject message = new JSONObject(frame);
+            if ("SET_ACTIVITY".equals(message.optString("cmd"))) {
+                JSONObject args = message.optJSONObject("args");
+                boolean clearing = args == null || args.isNull("activity");
+                lastActivityFrame = clearing ? null : frame;
+                if (!clearing && !screenActive) return bound;
+            }
+        } catch (JSONException ignored) {
+            // Custom frames retain their previous transport behavior.
+        }
+        return sendRawFrame(frame);
+    }
+
+    private synchronized boolean sendRawFrame(String frame) {
         IBinder target = connection;
         if (target == null) {
             pendingFrame = frame;
@@ -348,6 +373,7 @@ public final class DiscordRpcBridge {
         bound = false;
         connection = null;
         pendingFrame = null;
+        lastActivityFrame = null;
         if (target != null) {
             Parcel data = Parcel.obtain();
             Parcel reply = Parcel.obtain();

@@ -19,6 +19,7 @@ import android.media.MediaFormat;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -50,6 +51,7 @@ public final class CaptureService extends Service {
     private String origin;
     private String key;
     private String session;
+    private int uploadedSegments;
 
     private final MediaProjection.Callback callback = new MediaProjection.Callback() {
         @Override public void onStop() {
@@ -123,7 +125,7 @@ public final class CaptureService extends Service {
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
             format.setInteger(MediaFormat.KEY_BIT_RATE, 7_000_000);
             format.setInteger(MediaFormat.KEY_FRAME_RATE, FrameComposer.FPS);
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            format.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, .25f);
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             surface = encoder.createInputSurface();
@@ -140,8 +142,15 @@ public final class CaptureService extends Service {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             AvcSegments segments = new AvcSegments();
             long nextFrame = System.nanoTime();
+            long nextKeyframe = nextFrame + 250_000_000L;
             while (!stopping) {
                 long now = System.nanoTime();
+                if (now >= nextKeyframe) {
+                    Bundle parameters = new Bundle();
+                    parameters.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                    encoder.setParameters(parameters);
+                    nextKeyframe = now + 250_000_000L;
+                }
                 if (now >= nextFrame) {
                     composer.render();
                     nextFrame = Math.max(nextFrame + FrameComposer.FRAME_NS, now);
@@ -234,7 +243,12 @@ public final class CaptureService extends Service {
     private void publish(byte[] bytes, long durationUs, boolean hasAudio) {
         if (stopping) return;
         attemptedUpload = true;
+        long startedAt = System.nanoTime();
         int code = request("POST", bytes, durationUs, hasAudio);
+        if (++uploadedSegments % 40 == 0) {
+            Log.i("QuestLiveCapture", "Segment " + durationUs / 1000 + " ms; upload "
+                    + (System.nanoTime() - startedAt) / 1_000_000 + " ms; HTTP " + code);
+        }
         if (stopping) return;
         String next = code == 204 ? "Vues synchronisées en direct"
                 : code == 202 ? "Préparation du direct"

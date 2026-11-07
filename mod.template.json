@@ -26,6 +26,10 @@
   "libraryFiles": [],
   "fileCopies": [
     {
+      "name": "live-avatar.bin",
+      "destination": "/sdcard/ModData/com.beatgames.beatsaber/Mods/DiscordRichPresence/live-avatar.bin"
+    },
+    {
       "name": "discord-rpc-helper.jar",
       "destination": "/sdcard/ModData/com.beatgames.beatsaber/Mods/DiscordRichPresence/discord-rpc-helper.jar"
     }

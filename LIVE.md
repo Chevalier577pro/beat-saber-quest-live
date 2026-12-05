@@ -37,7 +37,7 @@ Le QMOD **0.3.6-live.8** transmet aussi une copie des champs publics de l’acti
 
 Le transfert se fait hors du fil Unity, sur le worker existant et avec la clé de diffusion déjà configurée. Aucun compte Discord n’est connecté depuis le navigateur. Les identifiants de groupe et secrets de salon sont exclus. Le serveur n’accepte que les champs d’affichage prévus et expire la dernière activité après 25 secondes sans actualisation. Le site interroge `/api/activity` toutes les deux secondes au premier plan ; la cadence des nouvelles statistiques reste celle réglée dans Discord Rich Presence (5, 10 ou 15 secondes).
 
-L’APK reste **0.4.0**. Aucun nouveau réglage n’est nécessaire pour une installation déjà configurée avec la diffusion et Quest Discord App activés.
+L’APK de cette version reste **0.4.0**. Aucun nouveau réglage n’est nécessaire pour une installation déjà configurée avec la diffusion et Quest Discord App activés.
 
 ## Effets des mods et présence Discord
 
@@ -67,7 +67,7 @@ Le workflow **Live Host** publie sur la branche `gh-pages` un petit fichier `lat
 ## Installer et lancer le partage
 
 1. Mettre à jour **les deux composants** : QMOD 0.3.6-live.10 via ModsBeforeFriday et APK Beat Saber Live 0.5.0. Le QMOD utilise Hollywood 1.2.2 et installe automatiquement le modèle humain. Pour une installation de l'APK par ADB sur un jeu déjà patché, utiliser `adb install -r --force-queryable BeatSaberLive-Capture-0.5.0.apk` : Beat Saber pourra ainsi trouver la surface spectateur sans être repatché. Un nouveau patch MBF applique aussi la déclaration `queryPackages` incluse dans le QMOD. L'APK 0.5.0 est aussi publié dans l'artefact `BeatSaberLive-Capture.apk` du workflow **Build**.
-2. Ouvrir Beat Saber Live dans **Sources inconnues**. Ouvrir **Paramètres de diffusion**, appuyer sur **Utiliser l'adresse GitHub Pages**, puis coller la valeur du secret `LIVE_PUBLISH_KEY` de GitHub. L'adresse reste la même à chaque live : l'application lit `latest.json` pour trouver le tunnel en cours. La clé est enregistrée et les champs se replient ensuite dans Paramètres de diffusion. Choisir le débit et le son du jeu avant de démarrer.
+2. Lancer d'abord **Actions → Live Host → Run workflow** et attendre que le résumé affiche « Beat Saber Live est en ligne ». Ouvrir ensuite Beat Saber Live dans **Sources inconnues**, ouvrir **Paramètres de diffusion**, appuyer sur **Utiliser l'adresse GitHub Pages**, puis coller la valeur du secret `LIVE_PUBLISH_KEY` de GitHub. L'adresse reste la même à chaque live : l'application lit `latest.json` pour trouver le tunnel en cours. La clé est enregistrée et les champs se replient ensuite dans Paramètres de diffusion. Choisir le débit et le son du jeu avant de démarrer.
 3. Appuyer sur **Partager l’écran et ouvrir Beat Saber**, autoriser l’accès audio demandé par Android puis le partage d’écran dans le casque. Android présente l’autorisation audio comme un accès au microphone, mais le code capture uniquement la sortie du jeu via AudioPlaybackCapture. Pour arrêter, rouvrir Beat Saber Live et appuyer sur **Arrêter le partage**.
 4. Dans **Mod Settings → Discord Rich Presence**, activer **Quest Discord App** et **Stream spectator camera**. Le QMOD lit les mêmes informations depuis `live.json` dans le dossier du mod.
 5. Pour vérifier **Voir le live**, ouvrir son profil depuis un autre compte Discord.

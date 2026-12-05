@@ -90,8 +90,6 @@ Le serveur a besoin d'un processus Node.js permanent avec WebSocket : GitHub Pag
 
 Un job GitHub dure au maximum 6 heures : le workflow s'arrête après 5 h 30 par défaut. Sans configuration supplémentaire, l'adresse du tunnel rapide change à chaque lancement.
 
-**Lien public avec redirection automatique.** Le workflow publie la page `https://chevalier577pro.github.io/beat-saber-quest-live/` sur la branche `gh-pages`. Elle lit `live.json` et redirige automatiquement vers le tunnel en cours, puis repasse en « hors ligne » à la fin du job. Ce lien sert aux spectateurs ; l'APK du casque ne suit pas les redirections et doit recevoir l'adresse directe du tunnel.
-
 **Adresse fixe et relance automatique (optionnel).** Créer un tunnel nommé dans Cloudflare Zero Trust (Networks → Tunnels), faire pointer un nom d'hôte public vers `http://localhost:10000`, puis ajouter le secret `CLOUDFLARE_TUNNEL_TOKEN` et la variable `LIVE_PUBLIC_URL` (par exemple `https://live.mondomaine.fr`). Le workflow se relance alors tout seul avant la limite des 6 heures et l'adresse ne change plus.
 
 Le point de contrôle est `/healthz`. `render.yaml` peut être supprimé si Render n'est plus utilisé ; l'ancien déploiement Render reste possible avec `npm --prefix live ci` à la compilation et `node live/server.js` au démarrage.

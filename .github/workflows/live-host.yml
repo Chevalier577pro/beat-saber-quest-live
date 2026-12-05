@@ -11,9 +11,6 @@ name: Live Host
 #
 # Sans CLOUDFLARE_TUNNEL_TOKEN, un tunnel rapide *.trycloudflare.com est créé :
 # l'URL change à chaque lancement et s'affiche dans le résumé du job.
-#
-# La page GitHub Pages (branche gh-pages) est republiée à chaque lancement :
-# elle redirige les spectateurs vers le tunnel en cours.
 
 on:
   workflow_dispatch:
@@ -29,7 +26,7 @@ on:
         default: true
 
 permissions:
-  contents: write
+  contents: read
   actions: write
 
 # Une seule instance à la fois : un nouveau lancement attend la fin du précédent.
@@ -109,12 +106,8 @@ jobs:
           done
           curl -fsS "http://127.0.0.1:$PORT/healthz"
 
-      - name: Publier la redirection GitHub Pages
-        run: node .github/scripts/publish-live-page.mjs
-
       - name: Afficher l'adresse
         run: |
-          pages="https://$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]').github.io/${GITHUB_REPOSITORY#*/}/"
           {
             echo "## Beat Saber Live est en ligne"
             echo
@@ -123,8 +116,6 @@ jobs:
             else
               echo "Tunnel nommé actif. Utilise l'adresse configurée dans Cloudflare."
             fi
-            echo
-            echo "Page publique (redirection automatique vers le direct) : $pages"
             echo
             echo "Clé de diffusion : la valeur du secret \`LIVE_PUBLISH_KEY\`."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -157,8 +148,3 @@ jobs:
         if: always()
         run: |
           kill "$(cat server.pid)" "$(cat tunnel.pid)" 2>/dev/null || true
-
-      - name: Page hors ligne
-        if: always()
-        continue-on-error: true
-        run: node .github/scripts/publish-live-page.mjs --offline

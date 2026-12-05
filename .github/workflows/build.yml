@@ -49,6 +49,16 @@ jobs:
         shell: pwsh
         run: ./scripts/build-discord-rpc-helper.ps1
 
+      - name: Build capture APK
+        run: bash quest-capture/build.sh
+
+      - name: Upload capture APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: BeatSaberLive-Capture.apk
+          path: ./quest-capture/build/BeatSaberLive-Capture.apk
+          if-no-files-found: error
+
       - name: Test MBF manifest injector
         run: python3 -m unittest discover -s tests -p "test_*.py" -v
 

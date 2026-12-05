@@ -1048,6 +1048,30 @@ int QuestLive::PovStatus(const std::string& url) {
     return -1;
 }
 
+std::string QuestLive::ResolveUrl(const std::string& origin) {
+    std::unique_lock lock(g_jniMutex);
+    ScopedJniEnv jni;
+    auto* env = jni.get();
+    if (!env || !LoadBridgeLocked(env)) return {};
+    LocalRef<jclass> bridgeClass(env, env->GetObjectClass(g_bridge));
+    if (!RequireJniValue(env, bridgeClass.get(), "Resolve live discovery class")) return {};
+    const auto method = env->GetStaticMethodID(bridgeClass.get(), "resolveLiveUrl",
+        "(Ljava/lang/String;)Ljava/lang/String;");
+    if (!RequireJniValue(env, method, "Resolve live discovery method")) return {};
+    lock.unlock();
+    LocalRef<jstring> base(env, env->NewStringUTF(origin.c_str()));
+    if (!base || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return {};
+    }
+    LocalRef<jstring> resolved(env, static_cast<jstring>(
+        env->CallStaticObjectMethod(bridgeClass.get(), method, base.get())));
+    if (CheckAndClearException(env, "Read the live discovery address") || !resolved) return {};
+    std::string result;
+    if (!ReadJString(env, resolved.get(), "Read the live discovery address", result)) return {};
+    return result;
+}
+
 int QuestLive::Upload(const std::string& url, const std::string& key, const std::string& session,
                       std::span<const uint8_t> bytes) {
     std::unique_lock lock(g_jniMutex);

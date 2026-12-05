@@ -51,21 +51,34 @@ Cette intégration ne garantit pas toutes les cartes et tous les mods : les shad
 
 La présence Discord est réémise au réveil du casque et toutes les dix secondes lorsque Beat Saber est au premier plan, y compris dans les menus. Le pont conserve l’activité à restaurer tout en l’effaçant pendant la veille. Un compte Discord connecté dans l’application du Quest reste nécessaire.
 
+## Adresse du direct automatique (QMOD live.10 / APK 0.5.0)
+
+Le workflow **Live Host** publie sur la branche `gh-pages` un petit fichier `latest.json` qui contient l'adresse du tunnel en cours, et une page `index.html` qui redirige les spectateurs vers ce tunnel. Il suffit donc de renseigner **une seule fois** l'adresse GitHub Pages du projet dans l'APK et dans `live.json` :
+
+`https://chevalier577pro.github.io/beat-saber-quest-live`
+
+- L'APK lit `latest.json` à chaque démarrage du partage. Si le tunnel change pendant un direct, il réessaie l'adresse publiée après un échec d'envoi.
+- Le QMOD lit la même adresse au démarrage de la session et la rafraîchit toutes les soixante secondes. Le bouton **Voir le live** de Discord pointe ainsi toujours vers le tunnel du moment.
+- La clé de diffusion reste la valeur du secret `LIVE_PUBLISH_KEY` ; elle ne change pas d'un live à l'autre.
+- Une adresse de tunnel directe reste acceptée : si `latest.json` est absent, l'APK et le QMOD utilisent l'adresse saisie telle quelle.
+
+**Activation unique de GitHub Pages** : lancer une première fois le workflow, puis dans **Settings → Pages → Build and deployment**, choisir **Source : Deploy from a branch**, branche **`gh-pages`**, dossier **`/(root)`**. Le premier lancement crée la branche. La page `https://chevalier577pro.github.io/beat-saber-quest-live/` affiche « hors ligne » quand le job est terminé et redirige automatiquement vers le direct quand il tourne.
+
 ## Installer et lancer le partage
 
-1. Mettre à jour **les deux composants** : QMOD 0.3.6-live.9 via ModsBeforeFriday et APK Beat Saber Live 0.4.0. Le QMOD utilise Hollywood 1.2.2 et installe automatiquement le modèle humain. Pour une installation de l’APK par ADB sur un jeu déjà patché, utiliser `adb install -r --force-queryable BeatSaberLive-Capture-0.4.0.apk` : Beat Saber pourra ainsi trouver la surface spectateur sans être repatché. Un nouveau patch MBF applique aussi la déclaration `queryPackages` incluse dans le QMOD.
-2. Ouvrir Beat Saber Live dans **Sources inconnues**. Renseigner l’adresse du site et la valeur du secret `LIVE_PUBLISH_KEY` de GitHub. La clé est enregistrée dans l’application et les champs se replient ensuite dans Paramètres de diffusion. Choisir le débit et le son du jeu avant de démarrer.
+1. Mettre à jour **les deux composants** : QMOD 0.3.6-live.10 via ModsBeforeFriday et APK Beat Saber Live 0.5.0. Le QMOD utilise Hollywood 1.2.2 et installe automatiquement le modèle humain. Pour une installation de l'APK par ADB sur un jeu déjà patché, utiliser `adb install -r --force-queryable BeatSaberLive-Capture-0.5.0.apk` : Beat Saber pourra ainsi trouver la surface spectateur sans être repatché. Un nouveau patch MBF applique aussi la déclaration `queryPackages` incluse dans le QMOD. L'APK 0.5.0 est aussi publié dans l'artefact `BeatSaberLive-Capture.apk` du workflow **Build**.
+2. Ouvrir Beat Saber Live dans **Sources inconnues**. Ouvrir **Paramètres de diffusion**, appuyer sur **Utiliser l'adresse GitHub Pages**, puis coller la valeur du secret `LIVE_PUBLISH_KEY` de GitHub. L'adresse reste la même à chaque live : l'application lit `latest.json` pour trouver le tunnel en cours. La clé est enregistrée et les champs se replient ensuite dans Paramètres de diffusion. Choisir le débit et le son du jeu avant de démarrer.
 3. Appuyer sur **Partager l’écran et ouvrir Beat Saber**, autoriser l’accès audio demandé par Android puis le partage d’écran dans le casque. Android présente l’autorisation audio comme un accès au microphone, mais le code capture uniquement la sortie du jeu via AudioPlaybackCapture. Pour arrêter, rouvrir Beat Saber Live et appuyer sur **Arrêter le partage**.
 4. Dans **Mod Settings → Discord Rich Presence**, activer **Quest Discord App** et **Stream spectator camera**. Le QMOD lit les mêmes informations depuis `live.json` dans le dossier du mod.
 5. Pour vérifier **Voir le live**, ouvrir son profil depuis un autre compte Discord.
 
 ## Configurer les deux composants via USB
 
-Créer un fichier local `live.json` avec l’URL HTTPS du site et la valeur du secret `LIVE_PUBLISH_KEY` du dépôt GitHub. Garder ce fichier hors du dépôt.
+Créer un fichier local `live.json` avec l’adresse GitHub Pages du projet et la valeur du secret `LIVE_PUBLISH_KEY` du dépôt GitHub. Cette adresse ne change plus ; le workflow publie l'adresse du tunnel en cours dans `latest.json`. Une adresse de tunnel directe reste acceptée si `latest.json` n'existe pas. Garder ce fichier hors du dépôt.
 
 ```json
 {
-  "url": "https://votre-adresse.trycloudflare.com",
+  "url": "https://chevalier577pro.github.io/beat-saber-quest-live",
   "publishKey": "COLLER_LA_CLE_ICI"
 }
 ```
@@ -86,9 +99,11 @@ Le serveur a besoin d'un processus Node.js permanent avec WebSocket : GitHub Pag
 
 1. Dans **Settings → Secrets and variables → Actions → Secrets**, créer `LIVE_PUBLISH_KEY` avec au moins 32 caractères (par exemple `openssl rand -hex 32`).
 2. Ouvrir l'onglet **Actions → Live Host → Run workflow**.
-3. Ouvrir le résumé du job : l'adresse `https://….trycloudflare.com` y est affichée. La saisir dans l'APK avec la clé.
+3. Ouvrir le résumé du job : l'adresse `https://….trycloudflare.com` y est affichée, ainsi que l'adresse GitHub Pages à renseigner une seule fois dans l'APK et dans `live.json`.
 
-Un job GitHub dure au maximum 6 heures : le workflow s'arrête après 5 h 30 par défaut. Sans configuration supplémentaire, l'adresse du tunnel rapide change à chaque lancement.
+Un job GitHub dure au maximum 6 heures : le workflow s'arrête après 5 h 30 par défaut. Sans configuration supplémentaire, l'adresse du tunnel rapide change à chaque lancement, mais l'APK 0.5.0 et le QMOD live.10 la retrouvent automatiquement.
+
+**Adresse automatique.** Le workflow publie `latest.json` et la page de redirection sur la branche `gh-pages`. Activer une fois **Settings → Pages → Build and deployment → Deploy from a branch → `gh-pages` / (root)**. L'APK et le QMOD lisent ce fichier ; il n'est plus nécessaire de changer l'adresse dans le casque à chaque lancement. La page publique reste utilisable par les spectateurs : elle redirige vers le tunnel en cours et affiche « hors ligne » à la fin du job.
 
 **Adresse fixe et relance automatique (optionnel).** Créer un tunnel nommé dans Cloudflare Zero Trust (Networks → Tunnels), faire pointer un nom d'hôte public vers `http://localhost:10000`, puis ajouter le secret `CLOUDFLARE_TUNNEL_TOKEN` et la variable `LIVE_PUBLIC_URL` (par exemple `https://live.mondomaine.fr`). Le workflow se relance alors tout seul avant la limite des 6 heures et l'adresse ne change plus.
 
@@ -105,7 +120,7 @@ adb logcat -s QuestLiveCapture
 adb shell tail -n 60 /sdcard/ModData/com.beatgames.beatsaber/logs2/DiscordRichPresence.log
 ```
 
-Pour compiler l’APK sous Windows avec le SDK Android 36, exécuter `./quest-capture/build.ps1`. Pour le QMOD, suivre la section **Building** du README.
+Pour compiler l’APK sous Windows avec le SDK Android 36, exécuter `./quest-capture/build.ps1` ; sous Linux ou dans la CI, exécuter `bash quest-capture/build.sh`. Pour le QMOD, suivre la section **Building** du README.
 
 Pour vérifier le serveur et le remuxage audio/vidéo avec FFmpeg : `npm --prefix live test`. Définir `FFMPEG` avec le chemin de l’exécutable s’il n’est pas dans le PATH. Le test est ignoré si FFmpeg est absent ; lorsqu’il s’exécute, il génère trois secondes de vidéo à deux vues et d’audio, les envoie au serveur local puis contrôle le décodage et les horodatages du flux HLS.
 

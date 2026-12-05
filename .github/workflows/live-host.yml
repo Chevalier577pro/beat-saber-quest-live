@@ -11,6 +11,10 @@ name: Live Host
 #
 # Sans CLOUDFLARE_TUNNEL_TOKEN, un tunnel rapide *.trycloudflare.com est créé :
 # l'URL change à chaque lancement et s'affiche dans le résumé du job.
+#
+# La page GitHub Pages (branche gh-pages) est republiée à chaque lancement :
+# elle redirige les spectateurs vers le tunnel en cours et publie latest.json,
+# que l'APK et le QMOD lisent pour retrouver l'adresse du direct.
 
 on:
   workflow_dispatch:
@@ -26,7 +30,7 @@ on:
         default: true
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 # Une seule instance à la fois : un nouveau lancement attend la fin du précédent.
@@ -106,13 +110,23 @@ jobs:
           done
           curl -fsS "http://127.0.0.1:$PORT/healthz"
 
+      - name: Publier l'adresse de découverte
+        if: env.PUBLIC_URL != ''
+        continue-on-error: true
+        run: node .github/scripts/publish-live-page.mjs
+
       - name: Afficher l'adresse
         run: |
+          pages="https://$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]').github.io/${GITHUB_REPOSITORY#*/}/"
           {
             echo "## Beat Saber Live est en ligne"
             echo
             if [ -n "$PUBLIC_URL" ]; then
               echo "Adresse du site et de l'APK : **$PUBLIC_URL**"
+              echo
+              echo "Page publique (redirection automatique) : $pages"
+              echo
+              echo "Adresse à mettre une seule fois dans l'APK et dans \`live.json\` : ${pages%/}"
             else
               echo "Tunnel nommé actif. Utilise l'adresse configurée dans Cloudflare."
             fi
@@ -148,3 +162,8 @@ jobs:
         if: always()
         run: |
           kill "$(cat server.pid)" "$(cat tunnel.pid)" 2>/dev/null || true
+
+      - name: Page hors ligne
+        if: always() && env.PUBLIC_URL != ''
+        continue-on-error: true
+        run: node .github/scripts/publish-live-page.mjs --offline

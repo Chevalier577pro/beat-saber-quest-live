@@ -23,6 +23,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 import java.io.ByteArrayOutputStream;
@@ -49,9 +50,11 @@ public final class CaptureService extends Service {
     private volatile boolean stopping;
     private volatile boolean attemptedUpload;
     private MediaProjection projection;
-    private String origin;
+    private String configured;
+    private volatile String origin;
     private String key;
     private String session;
+    private volatile long nextDiscovery;
     private int uploadedSegments;
     private long nextSequence;
     private volatile long lastUploadMs;
@@ -77,7 +80,9 @@ public final class CaptureService extends Service {
         status = "Démarrage du partage d’écran";
         startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         SharedPreferences settings = CaptureActivity.settings(this);
-        origin = settings.getString("url", "");
+        configured = settings.getString("url", "");
+        origin = settings.getString("resolved", "");
+        if (!CaptureActivity.isValidOrigin(origin)) origin = configured;
         key = settings.getString("key", "");
         audioEnabled = settings.getBoolean("audio", true);
         int quality = settings.getInt("quality", 1);
@@ -267,6 +272,15 @@ public final class CaptureService extends Service {
         int code = request("POST", bytes, durationUs, hasAudio, sequence);
         lastUploadMs = (System.nanoTime() - startedAt) / 1_000_000;
         networkQuality.sample(lastUploadMs, Math.max(1, durationUs / 1000), code == 202 || code == 204);
+        // The tunnel of a quick-tunnel run can be replaced while Beat Saber is
+        // still open. Retry the published address after a failed upload instead
+        // of keeping a dead host until the next screen-share start.
+        if (code == -1 && CaptureActivity.isDiscoveryOrigin(configured)
+                && SystemClock.elapsedRealtime() >= nextDiscovery) {
+            nextDiscovery = SystemClock.elapsedRealtime() + 30_000;
+            String resolved = LiveDiscovery.resolve(configured);
+            if (resolved != null) origin = resolved;
+        }
         details = String.format(java.util.Locale.FRANCE, "720p · %.1f Mb/s · envoi %d ms · son %s%s",
                 networkQuality.bitrate() / 1_000_000.0, lastUploadMs, hasAudio ? "activé" : "désactivé",
                 droppedSegments > 0 ? " · Wi-Fi instable" : "");
@@ -279,7 +293,7 @@ public final class CaptureService extends Service {
                 : code == 202 ? "Préparation du direct"
                 : code == 401 ? "Clé de diffusion refusée"
                 : code == 410 ? "Diffusion remplacée. Relance le partage."
-                : "Connexion à Render en cours";
+                : "Connexion au serveur live en cours";
         if (!next.equals(status)) {
             status = next;
             Log.i("QuestLiveCapture", "Synchronized upload HTTP " + code);

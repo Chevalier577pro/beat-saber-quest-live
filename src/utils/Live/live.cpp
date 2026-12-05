@@ -83,8 +83,8 @@ namespace {
         if (!parsed.contains("url") || !parsed["url"].is_string() ||
             !parsed.contains("publishKey") || !parsed["publishKey"].is_string()) return {};
         Settings settings{parsed["url"].get<std::string>(), parsed["publishKey"].get<std::string>()};
-        if (settings.url.ends_with('/')) settings.url.pop_back();
-        static const std::regex origin(R"(^https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}$)");
+        while (settings.url.ends_with('/')) settings.url.pop_back();
+        static const std::regex origin(R"(^https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}(/[A-Za-z0-9._~-]+)*$)");
         static const std::regex key(R"(^[A-Za-z0-9_+/-]{32,128}={0,2}$)");
         if (!std::regex_match(settings.url, origin) || !std::regex_match(settings.key, key)) return {};
         return settings;
@@ -99,11 +99,19 @@ namespace {
         std::condition_variable changed;
         Bytes pending;
         bool stopped = false;
+        mutable std::mutex urlMutex;
+        std::string currentUrl;
 
         explicit Session(Settings config)
             : settings(std::move(config)),
               id(fmt::format("{:016x}{:08x}", Clock::now().time_since_epoch().count(),
-                             static_cast<unsigned>(getpid()))) {}
+                             static_cast<unsigned>(getpid()))),
+              currentUrl(settings.url) {}
+
+        std::string Url() const {
+            std::lock_guard lock(urlMutex);
+            return currentUrl;
+        }
 
         bool PovActive() const {
             const auto value = povLastSeen.load();
@@ -132,6 +140,8 @@ namespace {
             std::string lastActivity;
             auto nextActivityAttempt = Clock::now();
             int previousActivityStatus = 0;
+            auto nextResolve = Clock::now();
+            const bool discovery = settings.url.find(".github.io") != std::string::npos;
             while (true) {
                 Bytes work;
                 {
@@ -140,6 +150,17 @@ namespace {
                     if (stopped) return;
                     work.swap(pending);
                 }
+                // The workflow can publish a new quick-tunnel address while the
+                // game is open. Refresh it without blocking the Unity thread.
+                if (discovery && Clock::now() >= nextResolve) {
+                    auto resolved = QuestLive::ResolveUrl(settings.url);
+                    if (!resolved.empty()) {
+                        std::lock_guard lock(urlMutex);
+                        currentUrl = std::move(resolved);
+                    }
+                    nextResolve = Clock::now() + std::chrono::seconds(60);
+                }
+                const auto url = Url();
                 if (Clock::now() >= nextShaderCheck) {
                     try {
                         VivifySupport::PrepareSingleViewMaps();
@@ -149,7 +170,7 @@ namespace {
                     nextShaderCheck = Clock::now() + std::chrono::seconds(30);
                 }
                 if (Clock::now() >= nextCheck) {
-                    const auto status = QuestLive::PovStatus(settings.url);
+                    const auto status = QuestLive::PovStatus(url);
                     if (status >= 0) {
                         streamMode = status;
                         povLastSeen = status > 0 ? Clock::now().time_since_epoch().count() : 0;
@@ -163,7 +184,7 @@ namespace {
                 }
                 if (!activity.empty() && activity != lastActivity && Clock::now() >= nextActivityAttempt) {
                     const auto bytes = std::span(reinterpret_cast<const uint8_t*>(activity.data()), activity.size());
-                    const int status = QuestLive::Upload(settings.url + "/api/ingest/activity", settings.key, id, bytes);
+                    const int status = QuestLive::Upload(url + "/api/ingest/activity", settings.key, id, bytes);
                     if (status == 204) lastActivity = std::move(activity);
                     else nextActivityAttempt = Clock::now() + std::chrono::seconds(3);
                     if (status != previousActivityStatus) {
@@ -172,7 +193,7 @@ namespace {
                     }
                 }
                 if (!work.empty() && LegacyPovActive()) {
-                    const auto status = QuestLive::Upload(settings.url + "/api/ingest/avatar", settings.key, id, work);
+                    const auto status = QuestLive::Upload(url + "/api/ingest/avatar", settings.key, id, work);
                     if (status != previousStatus) {
                         logger.info("Live spectator upload HTTP {}", status);
                         previousStatus = status;
@@ -542,5 +563,5 @@ void QuestLive::UpdateActivity(std::string snapshot) {
 
 std::string QuestLive::WatchUrl() {
     auto session = std::atomic_load(&broadcast);
-    return session && session->PovActive() ? session->settings.url : std::string{};
+    return session && session->PovActive() ? session->Url() : std::string{};
 }

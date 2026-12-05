@@ -78,6 +78,39 @@ public final class DiscordRpcBridge {
         }
     }
 
+    public static String resolveLiveUrl(String origin) {
+        HttpsURLConnection connection = null;
+        try {
+            String base = origin.replaceFirst("/+$", "");
+            URL target = new URL(base + "/latest.json?t=" + System.currentTimeMillis());
+            connection = (HttpsURLConnection) target.openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(2500);
+            connection.setReadTimeout(2500);
+            connection.setRequestProperty("Cache-Control", "no-cache");
+            if (connection.getResponseCode() != 200) return "";
+            try (InputStream response = connection.getInputStream()) {
+                byte[] json = new byte[4096];
+                int used = 0;
+                while (used < json.length) {
+                    int read = response.read(json, used, json.length - used);
+                    if (read < 0) break;
+                    used += read;
+                }
+                // Reject a body that may have been cut before the closing brace.
+                if (used == 0 || used == json.length) return "";
+                JSONObject latest = new JSONObject(new String(json, 0, used, StandardCharsets.UTF_8));
+                String url = latest.optString("url", "").trim().replaceFirst("/+$", "");
+                return url.matches("https://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(/[A-Za-z0-9._~-]+)*")
+                        ? url : "";
+            }
+        } catch (IOException | JSONException ignored) {
+            return "";
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     public static int publishLiveSegment(String url, String key, String session, byte[] data) {
         HttpsURLConnection connection = null;
         try {

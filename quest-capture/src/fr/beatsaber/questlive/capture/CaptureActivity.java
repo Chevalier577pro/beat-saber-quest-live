@@ -33,7 +33,9 @@ import java.util.regex.Pattern;
 public final class CaptureActivity extends Activity {
     private static final int REQUEST_CAPTURE = 10;
     private static final int REQUEST_GAME_AUDIO = 11;
-    private static final Pattern ORIGIN = Pattern.compile("https://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    private static final String DEFAULT_ORIGIN = "https://chevalier577pro.github.io/beat-saber-quest-live";
+    private static final Pattern ORIGIN = Pattern.compile(
+            "https://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(/[A-Za-z0-9._~-]+)*");
     private static final Pattern KEY = Pattern.compile("[A-Za-z0-9_+/-]{32,128}={0,2}");
     private EditText url;
     private EditText key;
@@ -44,6 +46,7 @@ public final class CaptureActivity extends Activity {
     private LinearLayout configuration;
     private Switch audio;
     private Spinner quality;
+    private boolean resolving;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -61,8 +64,18 @@ public final class CaptureActivity extends Activity {
         return context.getSharedPreferences("stream", MODE_PRIVATE);
     }
 
+    static boolean isValidOrigin(String origin) {
+        return ORIGIN.matcher(origin).matches();
+    }
+
+    /** GitHub Pages publishes latest.json; a direct tunnel URL does not. */
+    static boolean isDiscoveryOrigin(String origin) {
+        String host = Uri.parse(origin).getHost();
+        return host != null && host.endsWith(".github.io");
+    }
+
     static boolean isValid(String origin, String secret) {
-        return ORIGIN.matcher(origin).matches() && KEY.matcher(secret).matches();
+        return isValidOrigin(origin) && KEY.matcher(secret).matches();
     }
 
     @Override public void onCreate(Bundle saved) {
@@ -107,8 +120,13 @@ public final class CaptureActivity extends Activity {
         Button watch = new Button(this);
         watch.setText("Ouvrir le site du live");
         watch.setOnClickListener(view -> {
-            String origin = settings(this).getString("url", "");
-            if (ORIGIN.matcher(origin).matches()) startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(origin)));
+            SharedPreferences saved = settings(this);
+            String configured = saved.getString("url", "");
+            // The Pages page always redirects to the current tunnel; a direct
+            // address has no redirect, so use the last resolved origin.
+            String origin = isDiscoveryOrigin(configured) ? configured : saved.getString("resolved", "");
+            if (!isValidOrigin(origin)) origin = configured;
+            if (isValidOrigin(origin)) startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(origin)));
         });
         layout.addView(watch);
         Button settingsButton = new Button(this);
@@ -120,13 +138,20 @@ public final class CaptureActivity extends Activity {
         configuration.setOrientation(LinearLayout.VERTICAL);
         layout.addView(configuration);
         url = new EditText(this);
-        url.setHint("Adresse HTTPS du site");
+        url.setHint("Adresse HTTPS du site ou page de découverte");
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         configuration.addView(url);
+        TextView urlHint = new TextView(this);
+        urlHint.setText("Astuce : mets l’adresse GitHub Pages du projet. L’application y lit l’adresse du direct à chaque lancement, sans rien changer dans le casque.");
+        configuration.addView(urlHint);
         key = new EditText(this);
         key.setHint("Clé de diffusion");
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         configuration.addView(key);
+        Button usePages = new Button(this);
+        usePages.setText("Utiliser l’adresse GitHub Pages");
+        usePages.setOnClickListener(view -> url.setText(DEFAULT_ORIGIN));
+        configuration.addView(usePages);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(layout);
         setContentView(scroll);
@@ -137,7 +162,7 @@ public final class CaptureActivity extends Activity {
         File directory = getExternalFilesDir(null);
         if (directory != null) importSettings(new File(directory, "live.json"));
         importSettings(new File(getFilesDir(), "live.json"));
-        url.setText(settings(this).getString("url", "https://beat-saber-quest-live.onrender.com"));
+        url.setText(settings(this).getString("url", DEFAULT_ORIGIN));
         key.setText(settings(this).getString("key", ""));
         audio.setChecked(settings(this).getBoolean("audio", true));
         quality.setSelection(Math.max(0, Math.min(2, settings(this).getInt("quality", 1))));
@@ -155,10 +180,11 @@ public final class CaptureActivity extends Activity {
         if (!file.isFile() || file.length() > 2048) return;
         try {
             JSONObject value = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
-            String origin = value.getString("url").replaceFirst("/$", "");
+            String origin = value.getString("url").replaceFirst("/+$", "");
             String secret = value.getString("publishKey");
             if (isValid(origin, secret)
-                    && settings(this).edit().putString("url", origin).putString("key", secret).commit()) {
+                    && settings(this).edit().putString("url", origin).putString("key", secret)
+                    .remove("resolved").commit()) {
                 Files.delete(file.toPath());
             }
         } catch (Exception ignored) {
@@ -171,7 +197,8 @@ public final class CaptureActivity extends Activity {
             openBeatSaber();
             return;
         }
-        String origin = url.getText().toString().trim().replaceFirst("/$", "");
+        if (resolving) return;
+        String origin = url.getText().toString().trim().replaceFirst("/+$", "");
         String secret = key.getText().toString().trim();
         if (!isValid(origin, secret)) {
             CaptureService.status = "Renseigne l’adresse HTTPS et la clé de diffusion.";
@@ -181,6 +208,28 @@ public final class CaptureActivity extends Activity {
         }
         settings(this).edit().putString("url", origin).putString("key", secret)
                 .putBoolean("audio", audio.isChecked()).putInt("quality", quality.getSelectedItemPosition()).apply();
+        resolving = true;
+        start.setEnabled(false);
+        CaptureService.status = "Recherche du serveur live…";
+        new Thread(() -> {
+            String resolved = LiveDiscovery.resolve(origin);
+            main.post(() -> {
+                resolving = false;
+                start.setEnabled(true);
+                if (isFinishing() || isDestroyed()) return;
+                if (resolved == null && isDiscoveryOrigin(origin)) {
+                    CaptureService.status = "Le direct n’est pas en ligne. Relance l’hébergement puis réessaie.";
+                    status.setText(CaptureService.status);
+                    return;
+                }
+                String target = resolved != null ? resolved : origin;
+                settings(this).edit().putString("resolved", target).apply();
+                beginCapture();
+            });
+        }, "Live discovery").start();
+    }
+
+    private void beginCapture() {
         if (audio.isChecked() && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_GAME_AUDIO);
         } else {

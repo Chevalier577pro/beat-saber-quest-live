@@ -1,0 +1,150 @@
+name: Live Host
+
+# Héberge le serveur Beat Saber Live (dossier live/) dans un job GitHub Actions
+# et l'expose sur Internet grâce à un tunnel Cloudflare. Remplace Render.
+#
+# Secrets du dépôt (Settings → Secrets and variables → Actions → Secrets) :
+#   LIVE_PUBLISH_KEY         (obligatoire) clé de diffusion, 32 caractères minimum
+#   CLOUDFLARE_TUNNEL_TOKEN  (optionnel)   jeton d'un tunnel nommé => URL fixe
+# Variable du dépôt (onglet Variables) :
+#   LIVE_PUBLIC_URL          (optionnel)   ex. https://live.mondomaine.fr
+#
+# Sans CLOUDFLARE_TUNNEL_TOKEN, un tunnel rapide *.trycloudflare.com est créé :
+# l'URL change à chaque lancement et s'affiche dans le résumé du job.
+
+on:
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "Durée d'hébergement en heures (maximum 5.5)"
+        required: false
+        default: "5.5"
+      auto_restart:
+        description: "Relancer automatiquement à la fin (tunnel nommé uniquement)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write
+
+# Une seule instance à la fois : un nouveau lancement attend la fin du précédent.
+concurrency:
+  group: live-host
+  cancel-in-progress: false
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      PORT: "10000"
+      LIVE_PUBLISH_KEY: ${{ secrets.LIVE_PUBLISH_KEY }}
+      TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+      NAMED_URL: ${{ vars.LIVE_PUBLIC_URL }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Vérifier la clé de diffusion
+        run: |
+          if [ "${#LIVE_PUBLISH_KEY}" -lt 32 ]; then
+            echo "::error::Le secret LIVE_PUBLISH_KEY est absent ou fait moins de 32 caractères."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: live/package-lock.json
+
+      - name: Installer les dépendances
+        working-directory: live
+        run: npm ci --omit=dev
+
+      - name: Installer cloudflared
+        run: |
+          curl -fsSL -o cloudflared \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          ./cloudflared --version
+
+      - name: Ouvrir le tunnel
+        run: |
+          if [ -n "$TUNNEL_TOKEN" ]; then
+            nohup ./cloudflared tunnel --no-autoupdate run --token "$TUNNEL_TOKEN" > tunnel.log 2>&1 &
+            echo $! > tunnel.pid
+            echo "PUBLIC_URL=${NAMED_URL}" >> "$GITHUB_ENV"
+            echo "NAMED=1" >> "$GITHUB_ENV"
+          else
+            nohup ./cloudflared tunnel --no-autoupdate --url "http://localhost:$PORT" > tunnel.log 2>&1 &
+            echo $! > tunnel.pid
+            url=""
+            for _ in $(seq 1 60); do
+              url=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log | head -n1 || true)
+              [ -n "$url" ] && break
+              sleep 1
+            done
+            if [ -z "$url" ]; then
+              cat tunnel.log
+              echo "::error::Impossible d'obtenir l'URL du tunnel rapide."
+              exit 1
+            fi
+            echo "PUBLIC_URL=$url" >> "$GITHUB_ENV"
+          fi
+
+      - name: Démarrer le serveur Live
+        working-directory: live
+        run: |
+          nohup node server.js > ../server.log 2>&1 &
+          echo $! > ../server.pid
+          for _ in $(seq 1 30); do
+            curl -fsS "http://127.0.0.1:$PORT/healthz" && break
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:$PORT/healthz"
+
+      - name: Afficher l'adresse
+        run: |
+          {
+            echo "## Beat Saber Live est en ligne"
+            echo
+            if [ -n "$PUBLIC_URL" ]; then
+              echo "Adresse du site et de l'APK : **$PUBLIC_URL**"
+            else
+              echo "Tunnel nommé actif. Utilise l'adresse configurée dans Cloudflare."
+            fi
+            echo
+            echo "Clé de diffusion : la valeur du secret \`LIVE_PUBLISH_KEY\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Adresse : ${PUBLIC_URL:-tunnel nommé}"
+
+      - name: Héberger
+        env:
+          HOURS: ${{ inputs.hours || '5.5' }}
+        run: |
+          seconds=$(awk -v h="$HOURS" 'BEGIN { if (h > 5.5) h = 5.5; if (h < 0.1) h = 0.1; printf "%d", h * 3600 }')
+          end=$(( $(date +%s) + seconds ))
+          echo "Hébergement pendant ${seconds}s"
+          while [ "$(date +%s)" -lt "$end" ]; do
+            if ! kill -0 "$(cat server.pid)" 2>/dev/null; then
+              echo "::error::Le serveur Live s'est arrêté."; tail -n 50 server.log; exit 1
+            fi
+            if ! kill -0 "$(cat tunnel.pid)" 2>/dev/null; then
+              echo "::error::Le tunnel s'est arrêté."; tail -n 50 tunnel.log; exit 1
+            fi
+            sleep 20
+          done
+
+      - name: Relancer automatiquement
+        if: success() && env.NAMED == '1' && inputs.auto_restart != false
+        run: |
+          # Le nouveau lancement reste en attente (concurrency) jusqu'à la fin de ce job.
+          gh workflow run live-host.yml --ref "${{ github.ref_name }}" -f hours=5.5 -f auto_restart=true
+
+      - name: Arrêter proprement
+        if: always()
+        run: |
+          kill "$(cat server.pid)" "$(cat tunnel.pid)" 2>/dev/null || true

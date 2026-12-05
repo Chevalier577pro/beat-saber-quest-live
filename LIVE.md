@@ -54,19 +54,19 @@ La présence Discord est réémise au réveil du casque et toutes les dix second
 ## Installer et lancer le partage
 
 1. Mettre à jour **les deux composants** : QMOD 0.3.6-live.9 via ModsBeforeFriday et APK Beat Saber Live 0.4.0. Le QMOD utilise Hollywood 1.2.2 et installe automatiquement le modèle humain. Pour une installation de l’APK par ADB sur un jeu déjà patché, utiliser `adb install -r --force-queryable BeatSaberLive-Capture-0.4.0.apk` : Beat Saber pourra ainsi trouver la surface spectateur sans être repatché. Un nouveau patch MBF applique aussi la déclaration `queryPackages` incluse dans le QMOD.
-2. Ouvrir Beat Saber Live dans **Sources inconnues**. Renseigner l’adresse du site et la valeur de `LIVE_PUBLISH_KEY` dans Render. La clé est enregistrée dans l’application et les champs se replient ensuite dans Paramètres de diffusion. Choisir le débit et le son du jeu avant de démarrer.
+2. Ouvrir Beat Saber Live dans **Sources inconnues**. Renseigner l’adresse du site et la valeur du secret `LIVE_PUBLISH_KEY` de GitHub. La clé est enregistrée dans l’application et les champs se replient ensuite dans Paramètres de diffusion. Choisir le débit et le son du jeu avant de démarrer.
 3. Appuyer sur **Partager l’écran et ouvrir Beat Saber**, autoriser l’accès audio demandé par Android puis le partage d’écran dans le casque. Android présente l’autorisation audio comme un accès au microphone, mais le code capture uniquement la sortie du jeu via AudioPlaybackCapture. Pour arrêter, rouvrir Beat Saber Live et appuyer sur **Arrêter le partage**.
 4. Dans **Mod Settings → Discord Rich Presence**, activer **Quest Discord App** et **Stream spectator camera**. Le QMOD lit les mêmes informations depuis `live.json` dans le dossier du mod.
 5. Pour vérifier **Voir le live**, ouvrir son profil depuis un autre compte Discord.
 
 ## Configurer les deux composants via USB
 
-Créer un fichier local `live.json` avec l’URL HTTPS du site et la valeur de `LIVE_PUBLISH_KEY` du service Render. Garder ce fichier hors du dépôt.
+Créer un fichier local `live.json` avec l’URL HTTPS du site et la valeur du secret `LIVE_PUBLISH_KEY` du dépôt GitHub. Garder ce fichier hors du dépôt.
 
 ```json
 {
-  "url": "https://votre-service.onrender.com",
-  "publishKey": "COLLER_LA_CLE_RENDER_ICI"
+  "url": "https://votre-adresse.trycloudflare.com",
+  "publishKey": "COLLER_LA_CLE_ICI"
 }
 ```
 
@@ -80,9 +80,21 @@ adb push live.json /sdcard/Android/data/fr.beatsaber.questlive.capture/files/liv
 
 ## Serveur et dépannage
 
-Le Blueprint `render.yaml` crée un service web Node.js et génère la clé. Pour une configuration directe depuis la racine, utiliser `npm --prefix live ci` à la compilation et `node live/server.js` au démarrage. Le point de contrôle est `/healthz`. Le service gratuit peut prendre environ une minute à se réveiller après une période d’inactivité.
+### Hébergement avec GitHub Actions (remplace Render)
 
-Les journaux de l’APK indiquent quand la surface de capture démarre et quand Render accepte un flux. Le code HTTP 204 indique que le flux peut être lu. Le code 401 indique que la clé est refusée.
+Le serveur a besoin d'un processus Node.js permanent avec WebSocket : GitHub Pages ne convient pas. Le workflow `.github/workflows/live-host.yml` lance donc `live/server.js` dans un job GitHub Actions et l'expose par un tunnel Cloudflare.
+
+1. Dans **Settings → Secrets and variables → Actions → Secrets**, créer `LIVE_PUBLISH_KEY` avec au moins 32 caractères (par exemple `openssl rand -hex 32`).
+2. Ouvrir l'onglet **Actions → Live Host → Run workflow**.
+3. Ouvrir le résumé du job : l'adresse `https://….trycloudflare.com` y est affichée. La saisir dans l'APK avec la clé.
+
+Un job GitHub dure au maximum 6 heures : le workflow s'arrête après 5 h 30 par défaut. Sans configuration supplémentaire, l'adresse du tunnel rapide change à chaque lancement.
+
+**Adresse fixe et relance automatique (optionnel).** Créer un tunnel nommé dans Cloudflare Zero Trust (Networks → Tunnels), faire pointer un nom d'hôte public vers `http://localhost:10000`, puis ajouter le secret `CLOUDFLARE_TUNNEL_TOKEN` et la variable `LIVE_PUBLIC_URL` (par exemple `https://live.mondomaine.fr`). Le workflow se relance alors tout seul avant la limite des 6 heures et l'adresse ne change plus.
+
+Le point de contrôle est `/healthz`. `render.yaml` peut être supprimé si Render n'est plus utilisé ; l'ancien déploiement Render reste possible avec `npm --prefix live ci` à la compilation et `node live/server.js` au démarrage.
+
+Les journaux de l’APK indiquent quand la surface de capture démarre et quand le serveur accepte un flux. Le code HTTP 204 indique que le flux peut être lu. Le code 401 indique que la clé est refusée.
 
 `Paired 300 frames; maximum input gap … ms` permet de contrôler l’écart des horodatages sources. La compilation et le décodage avec mires et son synthétique ne remplacent pas un essai sur casque : vérifier une chanson, le retour au menu, le son audible, l’écart des vues et la fluidité du jeu avant de considérer cette préversion comme validée.
 

@@ -59,12 +59,20 @@ const json = (res, status, body) =>
 
 export async function liveServer(key) {
   const keyHash = key?.length >= 32 ? digest("Bearer " + key) : null;
+  // PUBLIC_URL remplace l'adresse Render dans les métadonnées de la page.
+  const publicUrl = (process.env.PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
   const files = new Map(
     await Promise.all(
-      [...assets].map(async ([path, [name, type]]) => [
-        path,
-        [await readFile(new URL("public/" + name, import.meta.url)), type],
-      ]),
+      [...assets].map(async ([path, [name, type]]) => {
+        let body = await readFile(new URL("public/" + name, import.meta.url));
+        if (publicUrl && path === "/")
+          body = Buffer.from(
+            body
+              .toString("utf8")
+              .replaceAll("https://beat-saber-quest-live.onrender.com", publicUrl),
+          );
+        return [path, [body, type]];
+      }),
     ),
   );
   const cameras = new Map();

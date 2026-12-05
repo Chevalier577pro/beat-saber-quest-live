@@ -120,11 +120,11 @@ public final class CaptureActivity extends Activity {
         Button watch = new Button(this);
         watch.setText("Ouvrir le site du live");
         watch.setOnClickListener(view -> {
-            SharedPreferences saved = settings(this);
-            String configured = saved.getString("url", "");
+            SharedPreferences stored = settings(this);
+            String configured = stored.getString("url", "");
             // The Pages page always redirects to the current tunnel; a direct
             // address has no redirect, so use the last resolved origin.
-            String origin = isDiscoveryOrigin(configured) ? configured : saved.getString("resolved", "");
+            String origin = isDiscoveryOrigin(configured) ? configured : stored.getString("resolved", "");
             if (!isValidOrigin(origin)) origin = configured;
             if (isValidOrigin(origin)) startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(origin)));
         });
